@@ -12,7 +12,30 @@ const CFG = {
     u => 'https://api.codetabs.com/v1/proxy?quest=' + encodeURIComponent(u)
   ],
   PIPED: ['https://pipedapi.kavin.rocks','https://pipedapi.adminforge.de','https://api.piped.private.coffee','https://pipedapi.leptons.xyz','https://pipedapi.drgns.space'],
-  LRCLIB: 'https://lrclib.net/api'
+  LRCLIB: 'https://lrclib.net/api',
+  STREAM_TIMEOUT: 9000,
+  ARCHIVE: {
+    search: 'https://archive.org/advancedsearch.php',
+    meta: 'https://archive.org/metadata/',
+    dl: 'https://archive.org/download/',
+    collections: [
+      ['etree','Live Music'],
+      ['netlabels','Netlabels'],
+      ['78rpm','Discos 78rpm'],
+      ['audio_music','Música'],
+      ['librivoxaudio','Audiolibros']
+    ],
+    audioFormats: ['VBR MP3','MP3','128Kbps MP3','64Kbps MP3','Ogg Vorbis','MP3 Sample','Flac','FLAC','24bit Flac']
+  },
+  JAMENDO: {
+    api: 'https://api.jamendo.com/v3.0',
+    portal: 'https://devportal.jamendo.com/',
+    orders: [['popularity_total','Más populares'],['releasedate_desc','Recientes'],['name','Nombre']]
+  },
+  RADIO: {
+    hosts: ['https://de1.api.radio-browser.info','https://nl1.api.radio-browser.info','https://at1.api.radio-browser.info'],
+    fallbackTags: ['electronic','rock','pop','jazz','classical','hip hop','ambient','lofi','salsa','reggae','metal','folk']
+  }
 };
 const EQ_PRESETS = {
   'Flat': [0,0,0,0,0,0,0,0,0,0],
