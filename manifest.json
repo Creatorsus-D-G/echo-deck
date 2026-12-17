@@ -1,0 +1,15 @@
+{
+  "name": "EchoDeck — Audio Remastering Studio",
+  "short_name": "EchoDeck",
+  "description": "Reproductor local con EQ en vivo, estudio de letras .lrc por pista y playlists. Local-first, sin cuentas.",
+  "start_url": "./index.html",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#050807",
+  "theme_color": "#050807",
+  "icons": [
+    { "src": "icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" },
+    { "src": "icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "maskable" }
+  ]
+}
