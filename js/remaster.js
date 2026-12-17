@@ -1,7 +1,8 @@
+
 'use strict';
 /* ---------- ESTADO ---------- */
 const Remaster={
-  o:{depth:16,sr:'source',rate:1,preamp:0,useEq:true,useComp:true,threshold:-6,ratio:8,norm:'none',target:-14,fadeIn:0,fadeOut:0,meta:true,withLrc:false},
+  o:{depth:16,sr:'source',rate:1,preamp:0,useEq:true,useComp:true,useDenoise:true,threshold:-6,ratio:8,norm:'none',target:-14,fadeIn:0,fadeOut:0,meta:true,withLrc:false},
   busy:false,last:null,prevSrc:null
 };
 /* ---------- INIT ---------- */
@@ -15,29 +16,36 @@ Remaster.init=function(){
       else if(key==='depth') o[key]=+el.value;
       else o[key]=el.value;
       if(fn) fn();
-      Remaster.sync();
+      Remaster.sync(); Remaster.info();
     };
   };
   bind('rmDepth','depth'); bind('rmSr','sr');
   bind('rmRate','rate'); bind('rmPre','preamp');
-  bind('rmEq','useEq'); bind('rmComp','useComp');
+  bind('rmEq','useEq'); bind('rmComp','useComp'); bind('rmDn','useDenoise');
   bind('rmThresh','threshold'); bind('rmRatio','ratio');
   bind('rmNorm','norm',()=>{ $('rmTargetWrap').classList.toggle('hidden',o.norm!=='loud'); });
   bind('rmTarget','target'); bind('rmFadeIn','fadeIn'); bind('rmFadeOut','fadeOut');
   bind('rmMeta','meta'); bind('rmLrc','withLrc');
   $('rmLive').onclick=()=>{ o.rate=Deck.rate||1; o.useEq=true; Remaster.push(); UI.toast('Ajustes traídos del deck en vivo','ok'); };
-  $('rmReset').onclick=()=>{ Object.assign(o,{depth:16,sr:'source',rate:1,preamp:0,useEq:true,useComp:true,threshold:-6,ratio:8,norm:'none',target:-14,fadeIn:0,fadeOut:0,meta:true,withLrc:false}); Remaster.push(); UI.toast('Remaster reseteado','ok'); };
+  $('rmReset').onclick=()=>{ Object.assign(o,{depth:16,sr:'source',rate:1,preamp:0,useEq:true,useComp:true,useDenoise:true,threshold:-6,ratio:8,norm:'none',target:-14,fadeIn:0,fadeOut:0,meta:true,withLrc:false}); Remaster.push(); UI.toast('Remaster reseteado','ok'); };
   $('rmRender').onclick=Remaster.run;
   $('rmDown').onclick=()=>{ if(Remaster.last) downloadBlob(Remaster.last.blob,Remaster.last.name); else UI.toast('Renderizá primero','warn'); };
   $('rmPrev').onclick=Remaster.preview;
   Remaster.push();
 };
+Remaster.info=function(){
+  const el=$('rmDnInfo'); if(!el) return;
+  const d=Denoise.settings();
+  el.textContent=!Remaster.o.useDenoise?'Reducción de ruido omitida en este export.'
+    :(d.mode==='off'?'Reducción activa en el panel pero en nivel "como está": no se altera la señal.'
+    :'Ruido: '+d.mode+' · método '+(d.method==='spectral'?'espectral (FFT '+d.over.toFixed(1)+'× · piso '+d.floor+'%)':'puerta (−'+d.range+' dB)')+' · HP '+d.hp+' Hz · LP '+(d.lp/1000).toFixed(1)+' kHz'+(d.hum?' · notch '+d.hum+' Hz':''));
+};
 Remaster.push=function(){
-  const o=Remaster.o;
   if(!$('rmDepth')) return;
+  const o=Remaster.o;
   $('rmDepth').value=o.depth; $('rmSr').value=o.sr;
   $('rmRate').value=o.rate; $('rmPre').value=o.preamp;
-  $('rmEq').checked=o.useEq; $('rmComp').checked=o.useComp;
+  $('rmEq').checked=o.useEq; $('rmComp').checked=o.useComp; $('rmDn').checked=o.useDenoise;
   $('rmThresh').value=o.threshold; $('rmRatio').value=o.ratio;
   $('rmNorm').value=o.norm; $('rmTarget').value=o.target;
   $('rmTargetWrap').classList.toggle('hidden',o.norm!=='loud');
@@ -46,9 +54,10 @@ Remaster.push=function(){
   const t=Deck.track;
   $('rmSrc').textContent=t?(t.title+' — '+(t.artist||'s/a')):'ninguna pista cargada';
   $('rmDur').textContent=t?(Deck.isLive()?'en vivo':fmtTime(Deck.duration()||0)):'—';
-  Remaster.sync();
+  Remaster.info(); Remaster.sync();
 };
 Remaster.sync=function(){
+  if(!$('rmRateVal')) return;
   const o=Remaster.o;
   $('rmRateVal').textContent=(+o.rate).toFixed(2)+'×';
   $('rmPreVal').textContent=(o.preamp>0?'+':'')+(+o.preamp).toFixed(1)+' dB';
@@ -59,11 +68,15 @@ Remaster.sync=function(){
   $('rmFadeOutVal').textContent=(+o.fadeOut).toFixed(1)+' s';
 };
 Remaster.log=function(msg,kind){
-  const box=$('rmLog');
+  const box=$('rmLog'); if(!box) return;
   const line=document.createElement('div');
   line.className='rm-line'+(kind?' '+kind:'');
   line.textContent=msg;
   box.appendChild(line); box.scrollTop=box.scrollHeight;
+};
+Remaster.bar=function(p){
+  const i=$('rmBar')&&$('rmBar').firstElementChild;
+  if(i) i.style.width=p==null?'':Math.round(clamp(p,0,1)*100)+'%';
 };
 /* ---------- FUENTE ---------- */
 Remaster.source=async function(){
@@ -94,6 +107,10 @@ Remaster.chain=async function(buf,o){
   const src=ctx.createBufferSource(); src.buffer=buf; src.playbackRate.value=o.rate;
   let node=ctx.createGain(); node.gain.value=Math.pow(10,o.preamp/20);
   src.connect(node);
+  if(o.useDenoise){
+    const d=Denoise.settings();
+    if(d.mode!=='off') Denoise.filters(ctx,d).forEach(f=>{ node.connect(f); node=f; });
+  }
   if(o.useEq){
     CFG.EQ_FREQS.forEach((f,i)=>{
       const b=ctx.createBiquadFilter();
@@ -126,7 +143,7 @@ Remaster.kWeight=async function(buf){
   return await ctx.startRendering();
 };
 Remaster.loudness=function(buf){
-  const sr=buf.sampleRate, win=Math.round(.4*sr), hop=Math.round(.1*sr), ch=buf.numberOfChannels;
+  const sr=buf.sampleRate,win=Math.round(.4*sr),hop=Math.round(.1*sr),ch=buf.numberOfChannels;
   const data=[]; for(let c=0;c<ch;c++) data.push(buf.getChannelData(c));
   const blocks=[];
   for(let s=0;s+win<=buf.length;s+=hop){
@@ -141,12 +158,11 @@ Remaster.loudness=function(buf){
   const relThr=-0.691+10*Math.log10(meanAbs)-10;
   const gated=abs.filter(b=>-0.691+10*Math.log10(b)>relThr);
   const use=gated.length?gated:abs;
-  const mean=use.reduce((a,b)=>a+b,0)/use.length;
-  return -0.691+10*Math.log10(mean);
+  return -0.691+10*Math.log10(use.reduce((a,b)=>a+b,0)/use.length);
 };
 /* ---------- GANANCIA / FADES ---------- */
 Remaster.apply=function(buf,gain,fadeIn,fadeOut){
-  const sr=buf.sampleRate, n=buf.length;
+  const sr=buf.sampleRate,n=buf.length;
   const fi=Math.min(Math.round(fadeIn*sr),Math.floor(n/2));
   const fo=Math.min(Math.round(fadeOut*sr),Math.floor(n/2));
   for(let c=0;c<buf.numberOfChannels;c++){
@@ -171,7 +187,7 @@ Remaster.wav=function(buf,depth,info){
   }
   const listLen=infos.length?4+infos.reduce((a,x)=>a+8+x.bytes.length,0):0;
   const total=4+24+(listLen?8+listLen:0)+8+dataLen;
-  const ab=new ArrayBuffer(8+total), v=new DataView(ab);
+  const ab=new ArrayBuffer(8+total),v=new DataView(ab);
   let p=0;
   const str=s=>{ for(let i=0;i<s.length;i++) v.setUint8(p++,s.charCodeAt(i)); };
   const u32=x=>{ v.setUint32(p,x,true); p+=4; };
@@ -198,18 +214,35 @@ Remaster.run=async function(){
   if(Remaster.busy) return;
   Remaster.busy=true;
   const btn=$('rmRender'); btn.disabled=true; btn.textContent='⏳ Procesando…';
-  $('rmBar').classList.remove('hidden');
+  $('rmBar').classList.remove('hidden'); Remaster.bar(null);
   $('rmResult').classList.add('hidden');
   $('rmLog').innerHTML='';
   Remaster.stopPreview();
   const o=Object.assign({},Remaster.o);
+  const d=Denoise.settings();
   const stat=(k,v)=>'<div class="rm-stat"><span>'+esc(k)+'</span><b>'+esc(v)+'</b></div>';
+  let noiseNote='sin tocar',gateFrac=0;
   try{
     Remaster.log('Preparando fuente…');
-    const src=await Remaster.source();
-    Remaster.log('Fuente: '+src.numberOfChannels+' ch · '+src.sampleRate+' Hz · '+fmtTime(src.duration));
+    let srcBuf=await Remaster.source();
+    Remaster.log('Fuente: '+srcBuf.numberOfChannels+' ch · '+srcBuf.sampleRate+' Hz · '+fmtTime(srcBuf.duration));
+    if(o.useDenoise&&d.mode!=='off'&&d.method==='spectral'){
+      Remaster.log('Sustracción espectral: perfilando ruido en los tramos más silenciosos…');
+      srcBuf=await Denoise.spectral(srcBuf,d,p=>Remaster.bar(p*.7));
+      const pr=Denoise.profile;
+      Remaster.log('Perfil listo: '+pr.quiet+' tramas silenciosas de '+pr.frames+' · sobre-sustracción '+pr.over.toFixed(1)+'× · piso '+pr.floor+'%','ok');
+      noiseNote='espectral '+d.mode;
+    }
     Remaster.log('Renderizando cadena (rate '+o.rate.toFixed(2)+'× · EQ '+(o.useEq?'on':'off')+' · comp '+(o.useComp?'on':'off')+')…');
-    const out=await Remaster.chain(src,o);
+    Remaster.bar(.8);
+    const out=await Remaster.chain(srcBuf,o);
+    if(o.useDenoise&&d.mode!=='off'&&d.method==='gate'){
+      Remaster.log('Puerta descendente (umbral '+d.threshold+' dB · rango −'+d.range+' dB)…');
+      gateFrac=Denoise.gateOffline(out,d);
+      Remaster.log('La puerta actuó sobre el '+(gateFrac*100).toFixed(1)+'% del material','ok');
+      noiseNote='puerta '+d.mode;
+    }
+    Remaster.bar(.9);
     const peak0=Remaster.peak(out);
     Remaster.log('Pico tras cadena: '+(20*Math.log10(peak0||1e-9)).toFixed(2)+' dBFS');
     let gain=1;
@@ -221,24 +254,25 @@ Remaster.run=async function(){
       const lufs=Remaster.loudness(await Remaster.kWeight(out));
       gain=Math.pow(10,(o.target-lufs)/20);
       Remaster.log('Loudness medido: '+lufs.toFixed(2)+' LUFS (aprox.) · objetivo '+o.target+' LUFS');
-      if(peak0*gain>0.999){ gain=0.999/peak0; Remaster.log('Techo de pico alcanzado: ganancia limitada a '+(20*Math.log10(gain)).toFixed(2)+' dB para no clipear','warn'); }
+      if(peak0*gain>0.999){ gain=0.999/peak0; Remaster.log('Techo de pico alcanzado: ganancia limitada a '+(20*Math.log10(gain)).toFixed(2)+' dB','warn'); }
       else Remaster.log('Ganancia aplicada '+(20*Math.log10(gain)).toFixed(2)+' dB');
     }
     Remaster.apply(out,gain,o.fadeIn,o.fadeOut);
     const peak1=Remaster.peak(out);
     const lufs1=Remaster.loudness(await Remaster.kWeight(out));
     const t=Deck.track||{title:'remaster',artist:''};
-    const info=o.meta?{title:t.title,artist:t.artist,album:t.album||'',comment:(t.origin?'Fuente: '+t.origin+' · ':'')+(t.license||'')}:null;
+    const info=o.meta?{title:t.title,artist:t.artist,album:t.album||'',comment:(t.origin?'Fuente: '+t.origin+' · ':'')+(t.license||'')+' · ruido '+noiseNote}:null;
     Remaster.log('Codificando WAV '+o.depth+'-bit…');
     const blob=Remaster.wav(out,o.depth,info);
     const name=safeName((t.artist?t.artist+' - ':'')+t.title)+' (EchoDeck Remaster).wav';
     Remaster.last={blob,name,buf:out};
+    Remaster.bar(1);
     Remaster.log('Listo: '+fmtBytes(blob.size)+' · '+fmtTime(out.duration)+' · '+out.sampleRate+' Hz','ok');
     $('rmStats').innerHTML=
       stat('Formato','WAV '+o.depth+'-bit PCM')+stat('Sample rate',out.sampleRate+' Hz')+
       stat('Canales',out.numberOfChannels===1?'Mono':'Estéreo')+stat('Duración',fmtTime(out.duration))+
       stat('Pico final',(20*Math.log10(peak1||1e-9)).toFixed(2)+' dBFS')+stat('Loudness',lufs1.toFixed(2)+' LUFS')+
-      stat('Tamaño',fmtBytes(blob.size))+stat('EQ',o.useEq?'aplicado':'plano');
+      stat('Ruido',noiseNote)+stat('Tamaño',fmtBytes(blob.size));
     $('rmResult').classList.remove('hidden');
     if(o.withLrc&&LRC.lines.some(l=>l.t!=null)){
       downloadText(buildLRC(LRC.meta,LRC.lines),safeName((LRC.meta.ar?LRC.meta.ar+' - ':'')+(LRC.meta.ti||'letra'))+'.lrc');
@@ -250,6 +284,7 @@ Remaster.run=async function(){
     Remaster.log('⚠️ '+e.message,'err');
     UI.toast('Remaster: '+e.message,'err');
   }
+  Remaster.bar(null);
   $('rmBar').classList.add('hidden');
   btn.disabled=false; btn.textContent='🎚 Renderizar y exportar';
   Remaster.busy=false;
