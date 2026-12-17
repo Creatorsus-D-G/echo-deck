@@ -1,3 +1,4 @@
+
 'use strict';
 /* ---------- ESTADO UI ---------- */
 const UI={ view:'player', viz:{mode:'bars',bars:32,glow:14}, dragging:false };
@@ -8,7 +9,7 @@ UI.toast=function(msg,type='ok',action){
   t.innerHTML='<span class="sp">'+esc(msg)+'</span>';
   if(action){ const b=document.createElement('button'); b.className='btn small ghost'; b.textContent='Deshacer';
     b.onclick=()=>{ action(); t.remove(); }; t.appendChild(b); }
-  box.appendChild(t); setTimeout(()=>t.remove(), action?6500:2600);
+  box.appendChild(t); setTimeout(()=>t.remove(), action?6500:2800);
 };
 UI.undo=function(msg,fn){ UI.toast(msg,'warn',fn); };
 /* ---------- SHELL ---------- */
@@ -17,7 +18,7 @@ UI.boot=function(){
   app.innerHTML=
   '<header class="hd"><img src="icon.svg" alt=""><div><h1>ECHODECK</h1><div class="sub">Audio Remastering Studio</div></div>'+
   '<div class="sp"></div><button id="muteBtn" class="btn small">SONIDO: ON</button></header>'+
-  '<nav class="nav">'+['player','eq','lyrics','library','settings'].map(v=>'<button data-view="'+v+'">'+({player:'▶ Player',eq:'🎛 EQ',lyrics:'📝 Letra',library:'📚 Biblioteca',settings:'⚙ Ajustes'}[v])+'</button>').join('')+'</nav>'+
+  '<nav class="nav">'+['player','eq','lyrics','library','catalogs','settings'].map(v=>'<button data-view="'+v+'">'+({player:'▶ Player',eq:'🎛 EQ',lyrics:'📝 Letra',library:'📚 Biblioteca',catalogs:'🌐 Catálogos',settings:'⚙ Ajustes'}[v])+'</button>').join('')+'</nav>'+
   '<section class="deckbar">'+
     cell('Volumen','<input type="range" id="volRange" min="0" max="100" value="80"><span class="val" id="volVal">80%</span>')+
     cell('BPM / Speed','<input type="range" id="speedRange" min="50" max="200" value="100"><span class="val" id="speedVal">1.00x</span>')+
@@ -32,15 +33,17 @@ UI.boot=function(){
   '<section id="view-eq" class="view hidden"></section>'+
   '<section id="view-lyrics" class="view hidden"></section>'+
   '<section id="view-library" class="view hidden"></section>'+
+  '<section id="view-catalogs" class="view hidden"></section>'+
   '<section id="view-settings" class="view hidden"></section>'+
   '<footer class="ft">EchoDeck · <span id="verLabel"></span> · local-first, sin cuentas · <a href="https://creatorsus-d-g.github.io" target="_blank" rel="noopener">Creatorsus Labs</a><a href="https://github.com/leonelb2840-design" target="_blank" rel="noopener">GitHub</a></footer>';
   function cell(label,inner){ return '<div class="cell"><label>'+label+'</label>'+inner+'</div>'; }
   $('verLabel').textContent=window.APP_VER||'dev';
-  renderPlayer(); renderEqView(); renderLyricsView(); renderLibraryView(); renderSettingsView();
+  renderPlayer(); renderEqView(); renderLyricsView(); renderLibraryView(); renderCatalogsView(); renderSettingsView();
   wireDeck(); wireNav(); wirePlayer();
   Deck.onChange=refreshTransport;
   Deck.onEnded=()=>Features.next();
-  Features.init(); lrcInit(); searchInit();
+  Deck.onError=m=>UI.toast(m,'err');
+  Features.init(); lrcInit(); searchInit(); catInit();
   loadDemoDefault();
   requestAnimationFrame(loop);
   unlockAudio();
@@ -54,15 +57,14 @@ function loadDemoDefault(){
 }
 /* ---------- NAV ---------- */
 function wireNav(){
-  document.querySelectorAll('.nav button').forEach(b=>{
-    b.onclick=()=>UI.tab(b.dataset.view);
-  });
+  document.querySelectorAll('.nav button').forEach(b=>{ b.onclick=()=>UI.tab(b.dataset.view); });
   document.querySelector('.nav button').classList.add('on');
 }
 UI.tab=function(v){
   UI.view=v;
   document.querySelectorAll('.nav button').forEach(x=>x.classList.toggle('on',x.dataset.view===v));
-  ['player','eq','lyrics','library','settings'].forEach(k=>$('view-'+k).classList.toggle('hidden',k!==v));
+  ['player','eq','lyrics','library','catalogs','settings'].forEach(k=>$('view-'+k).classList.toggle('hidden',k!==v));
+  if(v==='catalogs'&&!Cat.results.length&&!Cat.loading) catSearch();
 };
 /* ---------- DECK BAR ---------- */
 function wireDeck(){
@@ -73,7 +75,7 @@ function wireDeck(){
   $('glowRange').oninput=e=>{ UI.viz.glow=+e.target.value; $('glowVal').textContent=e.target.value; document.documentElement.style.setProperty('--glow',e.target.value+'px'); persistViz(); };
   $('accentPick').oninput=e=>setAccent(e.target.value);
   $('loopToggle').onchange=e=>{
-    if(e.target.checked){ const a=Deck.position(); Deck.setLoop(a, Math.min(a+8,Deck.duration())); }
+    if(e.target.checked){ const a=Deck.position(); Deck.setLoop(a, Math.min(a+8,Deck.duration()||a+8)); }
     else Deck.setLoop(null,null);
     refreshLoopUI();
   };
@@ -116,8 +118,10 @@ function renderPlayer(){
   $('view-player').innerHTML=
   '<h2>Reproductor</h2>'+
   '<div class="trackbox"><img id="trackCover" src="icon.svg" alt=""><div style="flex:1;min-width:0"><div class="tt" id="trackTitle">—</div><div class="ta" id="trackArtist">—</div></div>'+
+  '<span class="badge live hidden" id="liveBadge">EN VIVO</span>'+
   '<label class="btn small ghost" for="fileInput">📂 Cargar</label><input type="file" id="fileInput" accept="audio/*" class="hidden"></div>'+
   '<div class="screenWrap" id="screenWrap"><canvas id="vizCanvas"></canvas><div class="dropHint">Suelta tus audios aquí</div></div>'+
+  '<div class="note hidden" id="streamNote"></div>'+
   '<div class="timebar"><span id="timeCur">0:00</span><input type="range" id="seekRange" min="0" max="1000" value="0"><span id="timeDur">0:00</span><b id="clipLed" title="Pico de señal"></b></div>'+
   '<div class="transport"><button class="btn ghost" id="prevBtn">⏮</button><button class="btn" id="playBtn">▶ Play</button><button class="btn ghost" id="nextBtn">⏭</button>'+
   '<button class="btn ghost small" id="loopAbtn">A</button><button class="btn ghost small" id="loopBbtn">B</button><button class="btn ghost small" id="loopClear">✕</button>'+
@@ -130,11 +134,7 @@ function wirePlayer(){
   $('prevBtn').onclick=()=>Features.prev();
   $('nextBtn').onclick=()=>Features.next();
   $('previewToggle').onchange=e=>saveState({preview:e.target.checked});
-  $('fileInput').onchange=async e=>{
-    const f=e.target.files[0]; if(!f) return;
-    await Features.addLocal(f,true);
-    e.target.value='';
-  };
+  $('fileInput').onchange=async e=>{ const f=e.target.files[0]; if(f) await Features.addLocal(f,true); e.target.value=''; };
   const seek=$('seekRange');
   seek.oninput=()=>{ UI.dragging=true; };
   seek.onchange=()=>{ Deck.seek(seek.value/1000*Deck.duration()); UI.dragging=false; };
@@ -154,10 +154,17 @@ function refreshTransport(){
   const pb=$('playBtn');
   pb.textContent=Deck.playing?'⏸ Pause':'▶ Play';
   pb.classList.toggle('playing',Deck.playing);
-  $('timeDur').textContent=fmtTime(Deck.duration());
+  const live=Deck.isLive();
+  $('liveBadge').classList.toggle('hidden',!live);
+  $('timeDur').textContent=live?'∞':fmtTime(Deck.duration());
+  $('seekRange').disabled=live;
+  const note=$('streamNote');
+  if(Deck.streamMode&&!Deck.analyzable){ note.classList.remove('hidden'); note.textContent='Stream sin CORS: suena directo, pero el EQ y el visualizador no pueden analizarlo.'; }
+  else if(Deck.streamMode){ note.classList.remove('hidden'); note.textContent='Stream remoto con análisis activo · EQ y visualizador en vivo.'; }
+  else note.classList.add('hidden');
   refreshMute(); refreshLoopUI(); Features.renderQueue();
 }
-/* ---------- VIEWS (estructura) ---------- */
+/* ---------- VIEWS ---------- */
 function renderEqView(){
   $('view-eq').innerHTML='<h2>Ecualizador · 10 bandas</h2><div class="grid2"><div><label>Preset</label><select id="eqPresets">'+Object.keys(EQ_PRESETS).map(p=>'<option>'+p+'</option>').join('')+'</select></div><div><label>&nbsp;</label><button class="btn ghost" id="eqReset">Flat</button></div></div><div class="eq-bands" id="eqBands"></div>';
 }
@@ -176,6 +183,25 @@ function renderLibraryView(){
   '<div id="libList"></div><h2 style="margin-top:14px">Playlists</h2><div class="grid2"><div><label>Nueva / nombre</label><input id="plName" placeholder="Mi playlist…"></div><div><label>Existente</label><select id="plSelect"></select></div></div>'+
   '<div class="pl-actions"><button class="btn small" id="plCreate">＋ Crear</button><button class="btn small" id="plLoad">▶ Cargar</button><button class="btn small ghost" id="plAddCur">＋ Track actual</button><button class="btn small ghost" id="plSave">Guardar cola</button><button class="btn small ghost" id="plExport">⬇</button><label class="btn small ghost" for="plImport">⬆</label><input type="file" id="plImport" accept=".json" class="hidden"><button class="btn small danger" id="plDelete">✕</button></div>';
 }
+function renderCatalogsView(){
+  $('view-catalogs').innerHTML='<h2>Catálogos legales · audio libre</h2>'+
+  '<div class="cat-srcs">'+
+    '<button class="cat-src on" data-src="archive">🏛 Internet Archive</button>'+
+    '<button class="cat-src" data-src="jamendo">🎵 Jamendo</button>'+
+    '<button class="cat-src" data-src="radio">📻 Radio</button>'+
+  '</div>'+
+  '<div class="cat-bar"><input id="catQuery" placeholder="Buscar…"><button class="btn small" id="catSearchBtn">🔎 Buscar</button><button class="btn small ghost" id="catLucky">🎲 Explorar</button>'+
+  '<select id="catSort"><option value="relevance">Relevancia</option><option value="popular">Popularidad</option><option value="name">Nombre</option><option value="duration">Duración</option></select></div>'+
+  '<div id="catArchiveOpts" class="cat-opts"><div class="chips" id="catColls"></div>'+
+  '<label class="chk" style="display:inline-flex;gap:6px;align-items:center;margin:0"><input type="checkbox" id="catOpenOnly"> Solo licencias abiertas (CC / dominio público)</label></div>'+
+  '<div id="catJamendoOpts" class="cat-opts hidden"><div class="jam-box" id="jamendoWarn">Jamendo requiere un <b>client_id gratuito</b>. Registralo en <a href="https://devportal.jamendo.com/" target="_blank" rel="noopener">devportal.jamendo.com</a> y pegalo acá. Se guarda solo en tu dispositivo.</div>'+
+  '<div class="row"><input id="jamendoId" placeholder="Tu client_id de Jamendo"><button class="btn small" id="jamendoSave">Guardar</button></div>'+
+  '<div class="note">Jamendo exige atribución al artista: EchoDeck la muestra en cada ficha y la conserva al exportar.</div></div>'+
+  '<div id="catRadioOpts" class="cat-opts hidden"><div class="row"><select id="catTag"></select><select id="catBitrate"><option value="0">Cualquier bitrate</option><option value="64">≥ 64 kbps</option><option value="128">≥ 128 kbps</option><option value="192">≥ 192 kbps</option></select></div>'+
+  '<div class="note">Solo se listan radios HTTPS (las HTTP las bloquea el navegador). Las radios en vivo no permiten seek.</div></div>'+
+  '<div class="cat-count" id="catCount">0 resultados</div>'+
+  '<div class="cat-results" id="catResults"></div>';
+}
 function renderSettingsView(){
   $('view-settings').innerHTML='<h2>Ajustes</h2><div class="grid2"><div><label>Tema</label><select id="themePresets">'+CFG.PALETTE.map((c,i)=>'<option value="'+c+'">'+['Verde neón','Cian','Magenta','Ámbar','Violeta','Lima'][i]+'</option>').join('')+'</select></div>'+
   '<div><label>Fondo</label><div class="row"><label class="btn small ghost" for="bgFile">🖼 Imagen</label><input type="file" id="bgFile" accept="image/*" class="hidden"><button class="btn small ghost" id="bgClear">✕</button></div></div></div>'+
@@ -183,29 +209,40 @@ function renderSettingsView(){
   '<div><label>Calidad FFT</label><select id="fftSelect"><option>256</option><option selected>512</option><option>1024</option></select></div></div>'+
   '<div class="grid2" style="margin-top:10px"><div><label>Sleep timer (min)</label><input type="number" id="sleepMin" min="1" max="180" value="30"></div><div><label>&nbsp;</label><div class="row"><button class="btn small" id="sleepBtn">Iniciar</button><span class="val" id="sleepState">off</span></div></div></div>'+
   '<h2 style="margin-top:14px">Sesión</h2><div class="lrc-actions"><button class="btn small" id="sessionExport">⬇ Exportar sesión</button><label class="btn small ghost" for="sessionImport">⬆ Importar sesión</label><input type="file" id="sessionImport" accept=".json" class="hidden"><button class="btn small danger" id="wipeBtn">⚠ Borrar todo</button></div>'+
-  '<h2 style="margin-top:14px">Atajos</h2><p style="font-size:12px;color:var(--text-2)"><span class="kbd">Espacio</span> play / marcar línea · <span class="kbd">←/→</span> ±5s · <span class="kbd">↑/↓</span> volumen · <span class="kbd">M</span> mute · <span class="kbd">L</span> marcar · <span class="kbd">1–5</span> vistas</p>';
+  '<h2 style="margin-top:14px">Atajos</h2><p style="font-size:12px;color:var(--text-2)"><span class="kbd">Espacio</span> play / marcar línea · <span class="kbd">←/→</span> ±5s · <span class="kbd">↑/↓</span> volumen · <span class="kbd">M</span> mute · <span class="kbd">L</span> marcar · <span class="kbd">1–6</span> vistas</p>';
 }
-/* ---------- LOOP rAF + VISUALIZADOR ---------- */
+/* ---------- LOOP + VISUALIZADOR ---------- */
 function loop(){
   requestAnimationFrame(loop);
   const pos=Deck.position();
   Deck.checkLoop();
-  $('timeCur').textContent=fmtTime(pos);
+  $('timeCur').textContent=Deck.isLive()?'● vivo':fmtTime(pos);
   if(!UI.dragging){ const d=Deck.duration(); $('seekRange').value=d?Math.round(pos/d*1000):0; }
   lrcSync(pos);
   drawViz();
   const w=Deck.waveform();
   if(w){ let peak=0; for(let i=0;i<w.length;i+=8) peak=Math.max(peak,Math.abs(w[i]-128)); $('clipLed').classList.toggle('hot',peak>122); }
+  else $('clipLed').classList.remove('hot');
 }
 function drawViz(){
   const cv=$('vizCanvas'); if(!cv) return;
   const dpr=Math.min(2,window.devicePixelRatio||1);
   const w=cv.clientWidth, h=cv.clientHeight;
+  if(!w||!h) return;
   if(cv.width!==w*dpr||cv.height!==h*dpr){ cv.width=w*dpr; cv.height=h*dpr; }
   const ctx=cv.getContext('2d'); ctx.setTransform(dpr,0,0,dpr,0,0);
   ctx.clearRect(0,0,w,h);
-  const data=Deck.levels(); if(!data) return;
   const accent=getComputedStyle(document.documentElement).getPropertyValue('--accent').trim()||'#00ff00';
+  const data=Deck.levels();
+  if(!data){
+    ctx.fillStyle=accent; ctx.globalAlpha=.5; ctx.font='11px monospace'; ctx.textAlign='center';
+    ctx.fillText(Deck.streamMode?'STREAM SIN ANÁLISIS (CORS)':'— sin señal —',w/2,h/2);
+    ctx.globalAlpha=1;
+    const t=performance.now()*.002;
+    ctx.strokeStyle=hexA(accent,.35); ctx.lineWidth=2; ctx.beginPath();
+    for(let x=0;x<=w;x+=6){ const y=h/2+Math.sin(x*.03+t)*8; x?ctx.lineTo(x,y):ctx.moveTo(x,y); }
+    ctx.stroke(); return;
+  }
   const n=UI.viz.bars, glow=UI.viz.glow;
   ctx.shadowBlur=glow; ctx.shadowColor=accent; ctx.fillStyle=accent; ctx.strokeStyle=accent;
   if(UI.viz.mode==='wave'){
@@ -235,7 +272,7 @@ function drawViz(){
   }
   ctx.shadowBlur=0;
 }
-/* ---------- DESBLOQUEO AUDIO (sin autoplay forzado) ---------- */
+/* ---------- DESBLOQUEO AUDIO ---------- */
 function unlockAudio(){
   const un=()=>{ Deck.init(); window.removeEventListener('pointerdown',un); window.removeEventListener('keydown',un); };
   window.addEventListener('pointerdown',un); window.addEventListener('keydown',un);
