@@ -1,10 +1,12 @@
 'use strict';
-/* ---------- MOTOR WEB AUDIO ---------- */
+/* ---------- MOTOR WEB AUDIO (buffer + stream) ---------- */
 window.Deck=(function(){
   let ctx=null, master=null, eqIn=null, filters=[], comp=null, analyser=null;
   let src=null, buffer=null, playing=false, offset=0, startedAt=0;
   let rate=1, volume=.8, muted=false, loopAB=null, track=null, levels=null, wave=null;
-  let onChange=null, onEnded=null;
+  let onChange=null, onEnded=null, onError=null;
+  let streamMode=false, streamUrl=null, activeEl=null, analyzable=true;
+  let elW=null, elP=null, elWsrc=null;
 
   function init(){
     if(ctx) return;
@@ -25,22 +27,47 @@ window.Deck=(function(){
     comp.connect(master); master.connect(analyser); analyser.connect(ctx.destination);
     levels=new Uint8Array(analyser.frequencyBinCount);
     wave=new Uint8Array(analyser.fftSize);
+    elW=new Audio(); elW.crossOrigin='anonymous'; elW.preload='auto';
+    elP=new Audio(); elP.preload='auto'; elP.volume=muted?0:volume;
+    elWsrc=ctx.createMediaElementSource(elW); elWsrc.connect(eqIn);
+    const ended=el=>()=>{ if(activeEl===el){ playing=false; emit(); if(onEnded) onEnded(); } };
+    const errored=el=>()=>{ if(activeEl===el&&playing){ playing=false; emit(); if(onError) onError('El stream se cortó'); } };
+    elW.addEventListener('ended',ended(elW)); elP.addEventListener('ended',ended(elP));
+    elW.addEventListener('error',errored(elW)); elP.addEventListener('error',errored(elP));
   }
   function emit(){ if(onChange) onChange(); }
   function stopSrc(){ if(src){ src.onended=null; try{src.stop();}catch{} src.disconnect(); src=null; } }
+  function haltStreams(){ [elW,elP].forEach(e=>{ if(e){ try{e.pause();}catch{} } }); }
   function startSrc(){
-    stopSrc();
+    stopSrc(); haltStreams();
     src=ctx.createBufferSource(); src.buffer=buffer; src.playbackRate.value=rate;
     src.connect(eqIn);
     src.onended=()=>{ playing=false; offset=0; emit(); if(onEnded) onEnded(); };
     src.start(0, clamp(offset,0,Math.max(0,buffer.duration-.02)));
     startedAt=ctx.currentTime; playing=true; emit();
   }
+  function tryEl(el,url,ms){
+    return new Promise(res=>{
+      let done=false;
+      const clean=()=>{ el.removeEventListener('canplay',ok); el.removeEventListener('error',bad); clearTimeout(t); };
+      const ok=()=>{ if(done) return; done=true; clean(); res(true); };
+      const bad=()=>{ if(done) return; done=true; clean(); res(false); };
+      const t=setTimeout(bad,ms);
+      el.addEventListener('canplay',ok); el.addEventListener('error',bad);
+      try{ el.src=url; el.load(); }catch{ bad(); }
+    });
+  }
   function position(){
+    if(streamMode) return activeEl?(activeEl.currentTime||0):0;
     if(!buffer) return 0;
     const p=playing? offset+(ctx.currentTime-startedAt)*rate : offset;
     return clamp(p,0,buffer.duration);
   }
+  function duration(){
+    if(streamMode){ const d=activeEl?activeEl.duration:0; return isFinite(d)?d:0; }
+    return buffer?buffer.duration:0;
+  }
+  function isLive(){ return streamMode && (!activeEl || !isFinite(activeEl.duration) || activeEl.duration===0); }
   function makeDemo(variant){
     const sr=ctx.sampleRate, dur=12, n=sr*dur, buf=ctx.createBuffer(1,n,sr), d=buf.getChannelData(0);
     const chords=[[220,277.18,329.63],[196,246.94,293.66],[110,164.81,220]][variant]||[220,277.18,329.63];
@@ -64,31 +91,55 @@ window.Deck=(function(){
   }
   return {
     init,
-    set onChange(f){onChange=f;}, set onEnded(f){onEnded=f;},
+    set onChange(f){onChange=f;}, set onEnded(f){onEnded=f;}, set onError(f){onError=f;},
     get track(){return track;}, get playing(){return playing;}, get muted(){return muted;},
     get volume(){return volume;}, get rate(){return rate;}, get loopAB(){return loopAB;},
-    duration(){ return buffer?buffer.duration:0; },
-    position,
-    loadDemo(t){ init(); stopSrc(); playing=false; track=t; buffer=makeDemo(t.variant||0); offset=0; emit(); },
-    async loadBlob(blob, t){
-      init(); stopSrc(); playing=false;
+    get streamMode(){return streamMode;}, get analyzable(){return !streamMode||analyzable;},
+    duration, position, isLive,
+    loadDemo(t){ init(); stopSrc(); haltStreams(); streamMode=false; activeEl=null; playing=false; track=t; buffer=makeDemo(t.variant||0); offset=0; emit(); },
+    async loadBlob(blob,t){
+      init(); stopSrc(); haltStreams(); streamMode=false; activeEl=null; playing=false;
       buffer=await ctx.decodeAudioData(await blob.arrayBuffer());
       track=t; offset=0; emit();
     },
+    async loadStream(url,t){
+      init(); stopSrc(); haltStreams(); playing=false;
+      streamMode=true; streamUrl=url; track=t; buffer=null; offset=0; activeEl=null; analyzable=false;
+      if(await tryEl(elW,url,CFG.STREAM_TIMEOUT)){ activeEl=elW; analyzable=true; }
+      else if(await tryEl(elP,url,CFG.STREAM_TIMEOUT)){ activeEl=elP; analyzable=false; elP.volume=muted?0:volume; }
+      else { streamMode=false; track=null; emit(); throw new Error('No se pudo abrir el stream (CORS o formato)'); }
+      activeEl.playbackRate=rate; emit();
+    },
     async probe(blob){ init(); const b=await ctx.decodeAudioData(await blob.arrayBuffer()); return b.duration; },
-    play(){ if(!buffer) return; init(); if(ctx.state==='suspended') ctx.resume(); if(!playing) startSrc(); },
-    pause(){ if(!playing) return; offset=position(); stopSrc(); playing=false; emit(); },
+    play(){
+      init(); if(ctx.state==='suspended') ctx.resume();
+      if(streamMode){ if(!activeEl) return; const p=activeEl.play(); if(p&&p.catch) p.catch(()=>{ if(onError) onError('El navegador bloqueó la reproducción'); }); playing=true; emit(); return; }
+      if(buffer&&!playing) startSrc();
+    },
+    pause(){
+      if(!playing) return;
+      if(streamMode){ if(activeEl) activeEl.pause(); playing=false; emit(); return; }
+      offset=position(); stopSrc(); playing=false; emit();
+    },
     toggle(){ playing?this.pause():this.play(); },
-    seek(t){ if(!buffer) return; offset=clamp(t,0,buffer.duration); if(playing) startSrc(); else emit(); },
-    setRate(r){ if(playing){ offset=position(); startedAt=ctx.currentTime; } rate=r; if(src) src.playbackRate.value=r; emit(); },
-    setVolume(v){ volume=v; if(master&&!muted) master.gain.setTargetAtTime(v,ctx.currentTime,.05); emit(); },
-    setMuted(m){ muted=m; if(master) master.gain.setTargetAtTime(m?0:volume,ctx.currentTime,.05); emit(); },
+    seek(t){
+      if(streamMode){ if(!activeEl||isLive()) return; activeEl.currentTime=clamp(t,0,duration()); emit(); return; }
+      if(!buffer) return; offset=clamp(t,0,buffer.duration); if(playing) startSrc(); else emit();
+    },
+    setRate(r){
+      rate=r;
+      if(streamMode){ if(activeEl) activeEl.playbackRate=r; emit(); return; }
+      if(playing){ offset=position(); startedAt=ctx.currentTime; }
+      if(src) src.playbackRate.value=r; emit();
+    },
+    setVolume(v){ volume=v; if(master&&!muted) master.gain.setTargetAtTime(v,ctx.currentTime,.05); if(elP) elP.volume=muted?0:v; emit(); },
+    setMuted(m){ muted=m; if(master) master.gain.setTargetAtTime(m?0:volume,ctx.currentTime,.05); if(elP) elP.volume=m?0:volume; emit(); },
     setEQ(gains){ init(); gains.forEach((g,i)=>{ if(filters[i]) filters[i].gain.setTargetAtTime(clamp(g,CFG.EQ_MIN,CFG.EQ_MAX),ctx.currentTime,.05); }); },
     setLoop(a,b){ loopAB=(a==null||b==null||b<=a)?null:{a,b}; emit(); },
-    checkLoop(){ if(loopAB&&playing&&position()>=loopAB.b) this.seek(loopAB.a); },
+    checkLoop(){ if(loopAB&&playing&&!isLive()&&position()>=loopAB.b) this.seek(loopAB.a); },
     setFFT(size){ init(); analyser.fftSize=size; levels=new Uint8Array(analyser.frequencyBinCount); wave=new Uint8Array(analyser.fftSize); },
     setSmooth(v){ init(); analyser.smoothingTimeConstant=v; },
-    levels(){ if(!analyser) return null; analyser.getByteFrequencyData(levels); return levels; },
-    waveform(){ if(!analyser) return null; analyser.getByteTimeDomainData(wave); return wave; }
+    levels(){ if(!analyser||!this.analyzable) return null; analyser.getByteFrequencyData(levels); return levels; },
+    waveform(){ if(!analyser||!this.analyzable) return null; analyser.getByteTimeDomainData(wave); return wave; }
   };
 })();
