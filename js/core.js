@@ -96,6 +96,9 @@ window.Deck=(function(){
     get volume(){return volume;}, get rate(){return rate;}, get loopAB(){return loopAB;},
     get streamMode(){return streamMode;}, get analyzable(){return !streamMode||analyzable;},
     duration, position, isLive,
+    getBuffer(){ return buffer; },
+    context(){ init(); return ctx; },
+    async decodeBlob(blob){ init(); return await ctx.decodeAudioData(await blob.arrayBuffer()); },
     loadDemo(t){ init(); stopSrc(); haltStreams(); streamMode=false; activeEl=null; playing=false; track=t; buffer=makeDemo(t.variant||0); offset=0; emit(); },
     async loadBlob(blob,t){
       init(); stopSrc(); haltStreams(); streamMode=false; activeEl=null; playing=false;
