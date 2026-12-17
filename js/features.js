@@ -91,7 +91,7 @@ async function setCover(t){
 /* ---------- ALTAS ---------- */
 Features.addLocal=async function(file,playNow){
   const tags=await id3(file); const fm=fileMeta(file.name);
-  const t={id:uid(),type:'local',title:tags.title||fm.title,artist:tags.artist||fm.artist||'Local',album:tags.album||'',duration:0,size:file.size,addedAt:Date.now()};
+  const t={id:uid(),type:'local',title:tags.title||fm.title,artist:tags.artist||fm.artist||'Local',album:tags.album||'',duration:0,size:file.size,fileName:file.name,addedAt:Date.now()};
   try{ t.duration=await Deck.probe(file); }catch{ UI.toast('Formato no soportado: '+file.name,'err'); return; }
   Features.library.push(t); Features.localBlobs.set(t.id,file);
   try{ await IDB.put(t.id,file); if(tags.cover) await IDB.put('cover:'+t.id,tags.cover); }catch{}
@@ -299,7 +299,7 @@ function wireShortcuts(){
     else if(e.key==='ArrowDown'){ e.preventDefault(); $('volRange').value=Math.max(0,+$('volRange').value-5); $('volRange').dispatchEvent(new Event('input')); }
     else if(e.key.toLowerCase()==='m'){ Deck.setMuted(!Deck.muted); refreshMute(); }
     else if(e.key.toLowerCase()==='l') lrcStamp();
-    else if(['1','2','3','4','5','6'].includes(e.key)) UI.tab(['player','eq','lyrics','library','catalogs','settings'][+e.key-1]);
+    else if(['1','2','3','4','5','6','7'].includes(e.key)) UI.tab(['player','eq','lyrics','library','catalogs','remaster','settings'][+e.key-1]);
   });
 }
 /* ---------- ARRANQUE ---------- */
