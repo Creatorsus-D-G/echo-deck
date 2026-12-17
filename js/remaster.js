@@ -2,12 +2,22 @@
 /* ---------- ESTADO ---------- */
 const Remaster={
   o:{depth:16,sr:'source',rate:1,preamp:0,useEq:true,useComp:true,threshold:-6,ratio:8,norm:'none',target:-14,fadeIn:0,fadeOut:0,meta:true,withLrc:false},
-  busy:false,last:null,prevSrc:null,prevCtx:null
+  busy:false,last:null,prevSrc:null
 };
 /* ---------- INIT ---------- */
 Remaster.init=function(){
   const o=Remaster.o;
-  const bind=(id,key,fn)=>{ const el=$(id); if(!el) return; el.oninput=el.onchange=()=>{ o[key]=el.type==='checkbox'?el.checked:(el.type==='range'?+el.value:el.value); if(fn) fn(); Remaster.sync(); }; };
+  const bind=(id,key,fn)=>{
+    const el=$(id); if(!el) return;
+    el.oninput=el.onchange=()=>{
+      if(el.type==='checkbox') o[key]=el.checked;
+      else if(el.type==='range') o[key]=+el.value;
+      else if(key==='depth') o[key]=+el.value;
+      else o[key]=el.value;
+      if(fn) fn();
+      Remaster.sync();
+    };
+  };
   bind('rmDepth','depth'); bind('rmSr','sr');
   bind('rmRate','rate'); bind('rmPre','preamp');
   bind('rmEq','useEq'); bind('rmComp','useComp');
@@ -18,26 +28,25 @@ Remaster.init=function(){
   $('rmLive').onclick=()=>{ o.rate=Deck.rate||1; o.useEq=true; Remaster.push(); UI.toast('Ajustes traídos del deck en vivo','ok'); };
   $('rmReset').onclick=()=>{ Object.assign(o,{depth:16,sr:'source',rate:1,preamp:0,useEq:true,useComp:true,threshold:-6,ratio:8,norm:'none',target:-14,fadeIn:0,fadeOut:0,meta:true,withLrc:false}); Remaster.push(); UI.toast('Remaster reseteado','ok'); };
   $('rmRender').onclick=Remaster.run;
-  $('rmDown').onclick=()=>{ if(Remaster.last) downloadBlob(Remaster.last.blob,Remaster.last.name); };
+  $('rmDown').onclick=()=>{ if(Remaster.last) downloadBlob(Remaster.last.blob,Remaster.last.name); else UI.toast('Renderizá primero','warn'); };
   $('rmPrev').onclick=Remaster.preview;
   Remaster.push();
 };
 Remaster.push=function(){
   const o=Remaster.o;
+  if(!$('rmDepth')) return;
   $('rmDepth').value=o.depth; $('rmSr').value=o.sr;
-  $('rmRate').value=o.rate; $('rmRateVal').textContent=o.rate.toFixed(2)+'×';
-  $('rmPre').value=o.preamp; $('rmPreVal').textContent=(o.preamp>0?'+':'')+o.preamp.toFixed(1)+' dB';
+  $('rmRate').value=o.rate; $('rmPre').value=o.preamp;
   $('rmEq').checked=o.useEq; $('rmComp').checked=o.useComp;
-  $('rmThresh').value=o.threshold; $('rmThreshVal').textContent=o.threshold+' dB';
-  $('rmRatio').value=o.ratio; $('rmRatioVal').textContent=o.ratio+':1';
-  $('rmNorm').value=o.norm; $('rmTarget').value=o.target; $('rmTargetVal').textContent=o.target+' LUFS';
+  $('rmThresh').value=o.threshold; $('rmRatio').value=o.ratio;
+  $('rmNorm').value=o.norm; $('rmTarget').value=o.target;
   $('rmTargetWrap').classList.toggle('hidden',o.norm!=='loud');
-  $('rmFadeIn').value=o.fadeIn; $('rmFadeInVal').textContent=o.fadeIn.toFixed(1)+' s';
-  $('rmFadeOut').value=o.fadeOut; $('rmFadeOutVal').textContent=o.fadeOut.toFixed(1)+' s';
+  $('rmFadeIn').value=o.fadeIn; $('rmFadeOut').value=o.fadeOut;
   $('rmMeta').checked=o.meta; $('rmLrc').checked=o.withLrc;
   const t=Deck.track;
   $('rmSrc').textContent=t?(t.title+' — '+(t.artist||'s/a')):'ninguna pista cargada';
-  $('rmDur').textContent=t?fmtTime(Deck.duration()||0):'—';
+  $('rmDur').textContent=t?(Deck.isLive()?'en vivo':fmtTime(Deck.duration()||0)):'—';
+  Remaster.sync();
 };
 Remaster.sync=function(){
   const o=Remaster.o;
@@ -131,7 +140,8 @@ Remaster.loudness=function(buf){
   const meanAbs=abs.reduce((a,b)=>a+b,0)/abs.length;
   const relThr=-0.691+10*Math.log10(meanAbs)-10;
   const gated=abs.filter(b=>-0.691+10*Math.log10(b)>relThr);
-  const mean=(gated.length?gated:abs).reduce((a,b)=>a+b,0)/((gated.length?gated:abs).length);
+  const use=gated.length?gated:abs;
+  const mean=use.reduce((a,b)=>a+b,0)/use.length;
   return -0.691+10*Math.log10(mean);
 };
 /* ---------- GANANCIA / FADES ---------- */
@@ -193,18 +203,18 @@ Remaster.run=async function(){
   $('rmLog').innerHTML='';
   Remaster.stopPreview();
   const o=Object.assign({},Remaster.o);
+  const stat=(k,v)=>'<div class="rm-stat"><span>'+esc(k)+'</span><b>'+esc(v)+'</b></div>';
   try{
     Remaster.log('Preparando fuente…');
     const src=await Remaster.source();
     Remaster.log('Fuente: '+src.numberOfChannels+' ch · '+src.sampleRate+' Hz · '+fmtTime(src.duration));
     Remaster.log('Renderizando cadena (rate '+o.rate.toFixed(2)+'× · EQ '+(o.useEq?'on':'off')+' · comp '+(o.useComp?'on':'off')+')…');
-    let out=await Remaster.chain(src,o);
+    const out=await Remaster.chain(src,o);
     const peak0=Remaster.peak(out);
     Remaster.log('Pico tras cadena: '+(20*Math.log10(peak0||1e-9)).toFixed(2)+' dBFS');
     let gain=1;
     if(o.norm==='peak'){
-      const target=Math.pow(10,-1/20);
-      gain=peak0>0?target/peak0:1;
+      gain=peak0>0?Math.pow(10,-1/20)/peak0:1;
       Remaster.log('Normalizando a −1 dBFS · ganancia '+(20*Math.log10(gain)).toFixed(2)+' dB');
     }else if(o.norm==='loud'){
       Remaster.log('Midiendo loudness (K-weighting, bloques 400 ms con gating)…');
@@ -243,7 +253,6 @@ Remaster.run=async function(){
   $('rmBar').classList.add('hidden');
   btn.disabled=false; btn.textContent='🎚 Renderizar y exportar';
   Remaster.busy=false;
-  function stat(k,v){ return '<div class="rm-stat"><span>'+esc(k)+'</span><b>'+esc(v)+'</b></div>'; }
 };
 /* ---------- PREESCUCHA ---------- */
 Remaster.preview=function(){
