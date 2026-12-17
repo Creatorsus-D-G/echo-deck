@@ -1,0 +1,242 @@
+'use strict';
+/* ---------- ESTADO UI ---------- */
+const UI={ view:'player', viz:{mode:'bars',bars:32,glow:14}, dragging:false };
+UI.toast=function(msg,type='ok',action){
+  let box=$('toasts'); if(!box){ box=document.createElement('div'); box.id='toasts'; document.body.appendChild(box); }
+  while(box.children.length>=3) box.firstChild.remove();
+  const t=document.createElement('div'); t.className='toast '+type;
+  t.innerHTML='<span class="sp">'+esc(msg)+'</span>';
+  if(action){ const b=document.createElement('button'); b.className='btn small ghost'; b.textContent='Deshacer';
+    b.onclick=()=>{ action(); t.remove(); }; t.appendChild(b); }
+  box.appendChild(t); setTimeout(()=>t.remove(), action?6500:2600);
+};
+UI.undo=function(msg,fn){ UI.toast(msg,'warn',fn); };
+/* ---------- SHELL ---------- */
+UI.boot=function(){
+  const app=$('app');
+  app.innerHTML=
+  '<header class="hd"><img src="icon.svg" alt=""><div><h1>ECHODECK</h1><div class="sub">Audio Remastering Studio</div></div>'+
+  '<div class="sp"></div><button id="muteBtn" class="btn small">SONIDO: ON</button></header>'+
+  '<nav class="nav">'+['player','eq','lyrics','library','settings'].map(v=>'<button data-view="'+v+'">'+({player:'▶ Player',eq:'🎛 EQ',lyrics:'📝 Letra',library:'📚 Biblioteca',settings:'⚙ Ajustes'}[v])+'</button>').join('')+'</nav>'+
+  '<section class="deckbar">'+
+    cell('Volumen','<input type="range" id="volRange" min="0" max="100" value="80"><span class="val" id="volVal">80%</span>')+
+    cell('BPM / Speed','<input type="range" id="speedRange" min="50" max="200" value="100"><span class="val" id="speedVal">1.00x</span>')+
+    cell('Visualizador','<select id="vizMode">'+CFG.VIZ_MODES.map(m=>'<option value="'+m[0]+'">'+m[1]+'</option>').join('')+'</select>')+
+    cell('Densidad','<input type="range" id="barsRange" min="16" max="64" step="8" value="32"><span class="val" id="barsVal">32</span>')+
+    cell('Glow','<input type="range" id="glowRange" min="0" max="30" value="14"><span class="val" id="glowVal">14</span>')+
+    cell('Acento','<div class="row"><input type="color" id="accentPick" value="#00ff00"><button class="btn small ghost" id="randBtn">🎲</button></div>')+
+    cell('Loop A-B','<div class="row"><input type="checkbox" id="loopToggle"><span class="val" id="loopVal">off</span></div>')+
+    cell('Acciones','<div class="row"><button class="btn small ghost" id="resetBtn">Reset</button><button class="btn small" id="exportBtn">Export</button></div>')+
+  '</section>'+
+  '<section id="view-player" class="view"></section>'+
+  '<section id="view-eq" class="view hidden"></section>'+
+  '<section id="view-lyrics" class="view hidden"></section>'+
+  '<section id="view-library" class="view hidden"></section>'+
+  '<section id="view-settings" class="view hidden"></section>'+
+  '<footer class="ft">EchoDeck · <span id="verLabel"></span> · local-first, sin cuentas · <a href="https://creatorsus-d-g.github.io" target="_blank" rel="noopener">Creatorsus Labs</a><a href="https://github.com/leonelb2840-design" target="_blank" rel="noopener">GitHub</a></footer>';
+  function cell(label,inner){ return '<div class="cell"><label>'+label+'</label>'+inner+'</div>'; }
+  $('verLabel').textContent=window.APP_VER||'dev';
+  renderPlayer(); renderEqView(); renderLyricsView(); renderLibraryView(); renderSettingsView();
+  wireDeck(); wireNav(); wirePlayer();
+  Deck.onChange=refreshTransport;
+  Deck.onEnded=()=>Features.next();
+  Features.init(); lrcInit(); searchInit();
+  loadDemoDefault();
+  requestAnimationFrame(loop);
+  unlockAudio();
+  if('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(()=>{});
+};
+function loadDemoDefault(){
+  Deck.loadDemo(DEMO_TRACKS[0]);
+  Features.setQueue(DEMO_TRACKS.map(t=>t.id),0);
+  lrcLoadFor('demo-1',{ti:'Neon Pulse',ar:'EchoDeck Synth'});
+  refreshTransport();
+}
+/* ---------- NAV ---------- */
+function wireNav(){
+  document.querySelectorAll('.nav button').forEach(b=>{
+    b.onclick=()=>UI.tab(b.dataset.view);
+  });
+  document.querySelector('.nav button').classList.add('on');
+}
+UI.tab=function(v){
+  UI.view=v;
+  document.querySelectorAll('.nav button').forEach(x=>x.classList.toggle('on',x.dataset.view===v));
+  ['player','eq','lyrics','library','settings'].forEach(k=>$('view-'+k).classList.toggle('hidden',k!==v));
+};
+/* ---------- DECK BAR ---------- */
+function wireDeck(){
+  $('volRange').oninput=e=>{ Deck.setVolume(e.target.value/100); $('volVal').textContent=e.target.value+'%'; saveState({vol:+e.target.value}); };
+  $('speedRange').oninput=e=>{ Deck.setRate(e.target.value/100); $('speedVal').textContent=(e.target.value/100).toFixed(2)+'x'; saveState({rate:+e.target.value}); };
+  $('vizMode').onchange=e=>{ UI.viz.mode=e.target.value; persistViz(); };
+  $('barsRange').oninput=e=>{ UI.viz.bars=+e.target.value; $('barsVal').textContent=e.target.value; persistViz(); };
+  $('glowRange').oninput=e=>{ UI.viz.glow=+e.target.value; $('glowVal').textContent=e.target.value; document.documentElement.style.setProperty('--glow',e.target.value+'px'); persistViz(); };
+  $('accentPick').oninput=e=>setAccent(e.target.value);
+  $('loopToggle').onchange=e=>{
+    if(e.target.checked){ const a=Deck.position(); Deck.setLoop(a, Math.min(a+8,Deck.duration())); }
+    else Deck.setLoop(null,null);
+    refreshLoopUI();
+  };
+  $('resetBtn').onclick=()=>{
+    eqGains=EQ_PRESETS['Flat'].slice(); Deck.setEQ(eqGains); Features.renderEq(); saveState({eq:eqGains});
+    Deck.setVolume(.8); $('volRange').value=80; $('volVal').textContent='80%';
+    Deck.setRate(1); $('speedRange').value=100; $('speedVal').textContent='1.00x';
+    Deck.setLoop(null,null); refreshLoopUI();
+    UI.viz={mode:'bars',bars:32,glow:14}; $('vizMode').value='bars'; $('barsRange').value=32; $('barsVal').textContent='32';
+    $('glowRange').value=14; $('glowVal').textContent='14'; document.documentElement.style.setProperty('--glow','14px');
+    setAccent('#00ff00'); persistViz(); saveState({vol:80,rate:100});
+    UI.toast('Deck reseteado','ok');
+  };
+  $('randBtn').onclick=()=>{
+    eqGains=CFG.EQ_FREQS.map(()=>Math.round((Math.random()*2-1)*8));
+    Deck.setEQ(eqGains); Features.renderEq(); saveState({eq:eqGains});
+    setAccent(CFG.PALETTE[Math.floor(Math.random()*CFG.PALETTE.length)]);
+    UI.toast('EQ + acento aleatorios','ok');
+  };
+  $('exportBtn').onclick=()=>Features.exportSession();
+  $('muteBtn').onclick=()=>{ Deck.setMuted(!Deck.muted); refreshMute(); };
+}
+function persistViz(){ saveState({viz:UI.viz}); }
+function setAccent(c){
+  const r=document.documentElement.style;
+  r.setProperty('--accent',c); r.setProperty('--accent-soft',hexA(c,.14));
+  r.setProperty('--accent-glow',hexA(c,.45)); r.setProperty('--grid',hexA(c,.05));
+  $('accentPick').value=c;
+  const tp=$('themePresets'); if(tp) tp.value=c;
+  saveState({accent:c});
+}
+function refreshMute(){ const b=$('muteBtn'); b.textContent=Deck.muted?'SONIDO: OFF':'SONIDO: ON'; b.classList.toggle('off',Deck.muted); }
+function refreshLoopUI(){
+  const ab=Deck.loopAB;
+  $('loopToggle').checked=!!ab;
+  $('loopVal').textContent=ab?fmtTime(ab.a)+'–'+fmtTime(ab.b):'off';
+}
+/* ---------- PLAYER ---------- */
+function renderPlayer(){
+  $('view-player').innerHTML=
+  '<h2>Reproductor</h2>'+
+  '<div class="trackbox"><img id="trackCover" src="icon.svg" alt=""><div style="flex:1;min-width:0"><div class="tt" id="trackTitle">—</div><div class="ta" id="trackArtist">—</div></div>'+
+  '<label class="btn small ghost" for="fileInput">📂 Cargar</label><input type="file" id="fileInput" accept="audio/*" class="hidden"></div>'+
+  '<div class="screenWrap" id="screenWrap"><canvas id="vizCanvas"></canvas><div class="dropHint">Suelta tus audios aquí</div></div>'+
+  '<div class="timebar"><span id="timeCur">0:00</span><input type="range" id="seekRange" min="0" max="1000" value="0"><span id="timeDur">0:00</span><b id="clipLed" title="Pico de señal"></b></div>'+
+  '<div class="transport"><button class="btn ghost" id="prevBtn">⏮</button><button class="btn" id="playBtn">▶ Play</button><button class="btn ghost" id="nextBtn">⏭</button>'+
+  '<button class="btn ghost small" id="loopAbtn">A</button><button class="btn ghost small" id="loopBbtn">B</button><button class="btn ghost small" id="loopClear">✕</button>'+
+  '<label class="chk" style="display:inline-flex;gap:5px;align-items:center;font-size:10px;margin:0 0 0 auto"><input type="checkbox" id="previewToggle" checked> Karaoke</label></div>'+
+  '<div class="lyric-preview" id="lyricPreview"></div>'+
+  '<div class="queue"><h2>Cola</h2><div id="queueList"></div></div>';
+}
+function wirePlayer(){
+  $('playBtn').onclick=()=>{ Deck.toggle(); refreshTransport(); };
+  $('prevBtn').onclick=()=>Features.prev();
+  $('nextBtn').onclick=()=>Features.next();
+  $('previewToggle').onchange=e=>saveState({preview:e.target.checked});
+  $('fileInput').onchange=async e=>{
+    const f=e.target.files[0]; if(!f) return;
+    await Features.addLocal(f,true);
+    e.target.value='';
+  };
+  const seek=$('seekRange');
+  seek.oninput=()=>{ UI.dragging=true; };
+  seek.onchange=()=>{ Deck.seek(seek.value/1000*Deck.duration()); UI.dragging=false; };
+  let a=null;
+  $('loopAbtn').onclick=()=>{ a=Deck.position(); UI.toast('A = '+fmtTime(a),'ok'); };
+  $('loopBbtn').onclick=()=>{ if(a==null){UI.toast('Marcá A primero','warn');return;} Deck.setLoop(a,Deck.position()); refreshLoopUI(); };
+  $('loopClear').onclick=()=>{ Deck.setLoop(null,null); refreshLoopUI(); };
+  const wrap=$('screenWrap');
+  ['dragover','dragenter'].forEach(ev=>wrap.addEventListener(ev,e=>{e.preventDefault();wrap.classList.add('drag');}));
+  ['dragleave','drop'].forEach(ev=>wrap.addEventListener(ev,e=>{e.preventDefault();wrap.classList.remove('drag');}));
+  wrap.addEventListener('drop',async e=>{ for(const f of e.dataTransfer.files) await Features.addLocal(f,false); Features.renderLibrary(); });
+}
+function refreshTransport(){
+  const t=Deck.track;
+  $('trackTitle').textContent=t?t.title:'—';
+  $('trackArtist').textContent=t?(t.artist||'—')+(t.album?' · '+t.album:''):'—';
+  const pb=$('playBtn');
+  pb.textContent=Deck.playing?'⏸ Pause':'▶ Play';
+  pb.classList.toggle('playing',Deck.playing);
+  $('timeDur').textContent=fmtTime(Deck.duration());
+  refreshMute(); refreshLoopUI(); Features.renderQueue();
+}
+/* ---------- VIEWS (estructura) ---------- */
+function renderEqView(){
+  $('view-eq').innerHTML='<h2>Ecualizador · 10 bandas</h2><div class="grid2"><div><label>Preset</label><select id="eqPresets">'+Object.keys(EQ_PRESETS).map(p=>'<option>'+p+'</option>').join('')+'</select></div><div><label>&nbsp;</label><button class="btn ghost" id="eqReset">Flat</button></div></div><div class="eq-bands" id="eqBands"></div>';
+}
+function renderLyricsView(){
+  $('view-lyrics').innerHTML='<h2>Editor .lrc · pista actual</h2><div class="grid2"><div><label>Título</label><input id="lrcMetaTi"></div><div><label>Artista</label><input id="lrcMetaAr"></div></div>'+
+  '<div class="lrc-actions"><button class="btn small" id="lrcMark">⏱ Marcar (Espacio)</button><button class="btn small ghost" id="lrcUndo">↩</button><button class="btn small ghost" id="lrcNudgeB">−0.1s</button><button class="btn small ghost" id="lrcNudgeF">+0.1s</button><button class="btn small ghost" id="lrcAdd">+ Línea</button><span class="count" id="lrcCount"></span></div>'+
+  '<div id="lrcLines"></div>'+
+  '<div class="lrc-actions"><button class="btn small" id="lrcExport">⬇ Exportar .lrc</button><button class="btn small ghost" id="lrcCopy">📋 Copiar</button><label class="btn small ghost" for="lrcImport">⬆ Importar</label><input type="file" id="lrcImport" accept=".lrc,.txt,text/plain" class="hidden"><button class="btn small danger" id="lrcClear">🗑 Limpiar</button></div>'+
+  '<h2 style="margin-top:14px">Buscar letra online</h2><div class="grid2"><div><label>Título</label><input id="srchTitle"></div><div><label>Artista</label><input id="srchArtist"></div></div>'+
+  '<div class="lrc-actions"><button class="btn small" id="srchBtn">🔎 Buscar (LRCLIB)</button><button class="btn small ghost" id="enrichBtn">🌐 Metadata (Piped)</button></div><div class="srch-results" id="srchResults"></div>';
+}
+function renderLibraryView(){
+  $('view-library').innerHTML='<h2>Biblioteca</h2><div class="grid2"><div><label>Buscar</label><input id="libSearch" placeholder="título o artista"></div><div><label>Orden</label><select id="libSort"><option value="title">Título</option><option value="artist">Artista</option><option value="recent">Recientes</option><option value="duration">Duración</option></select></div></div>'+
+  '<div class="lrc-actions"><label class="btn small" for="libAdd">📂 Añadir audio</label><input type="file" id="libAdd" accept="audio/*" multiple class="hidden"><label class="btn small ghost" for="libImport">⬆ JSON (YT Resolver)</label><input type="file" id="libImport" accept=".json" class="hidden"><button class="btn small ghost" id="libExport">⬇ JSON</button><button class="btn small danger" id="libClear">Vaciar</button></div>'+
+  '<div class="lib-bulk hidden" id="libBulk"><label class="chk" style="display:inline-flex;gap:5px;align-items:center;margin:0"><input type="checkbox" id="selAll"> Todos</label><span id="selCount">0 sel.</span><button class="btn small danger" id="bulkDel">🗑 Eliminar sel.</button></div>'+
+  '<div id="libList"></div><h2 style="margin-top:14px">Playlists</h2><div class="grid2"><div><label>Nueva / nombre</label><input id="plName" placeholder="Mi playlist…"></div><div><label>Existente</label><select id="plSelect"></select></div></div>'+
+  '<div class="pl-actions"><button class="btn small" id="plCreate">＋ Crear</button><button class="btn small" id="plLoad">▶ Cargar</button><button class="btn small ghost" id="plAddCur">＋ Track actual</button><button class="btn small ghost" id="plSave">Guardar cola</button><button class="btn small ghost" id="plExport">⬇</button><label class="btn small ghost" for="plImport">⬆</label><input type="file" id="plImport" accept=".json" class="hidden"><button class="btn small danger" id="plDelete">✕</button></div>';
+}
+function renderSettingsView(){
+  $('view-settings').innerHTML='<h2>Ajustes</h2><div class="grid2"><div><label>Tema</label><select id="themePresets">'+CFG.PALETTE.map((c,i)=>'<option value="'+c+'">'+['Verde neón','Cian','Magenta','Ámbar','Violeta','Lima'][i]+'</option>').join('')+'</select></div>'+
+  '<div><label>Fondo</label><div class="row"><label class="btn small ghost" for="bgFile">🖼 Imagen</label><input type="file" id="bgFile" accept="image/*" class="hidden"><button class="btn small ghost" id="bgClear">✕</button></div></div></div>'+
+  '<div class="grid2" style="margin-top:10px"><div><label>Suavizado viz</label><input type="range" id="smoothRange" min="0" max="90" value="80"><span class="val" id="smoothVal">0.80</span></div>'+
+  '<div><label>Calidad FFT</label><select id="fftSelect"><option>256</option><option selected>512</option><option>1024</option></select></div></div>'+
+  '<div class="grid2" style="margin-top:10px"><div><label>Sleep timer (min)</label><input type="number" id="sleepMin" min="1" max="180" value="30"></div><div><label>&nbsp;</label><div class="row"><button class="btn small" id="sleepBtn">Iniciar</button><span class="val" id="sleepState">off</span></div></div></div>'+
+  '<h2 style="margin-top:14px">Sesión</h2><div class="lrc-actions"><button class="btn small" id="sessionExport">⬇ Exportar sesión</button><label class="btn small ghost" for="sessionImport">⬆ Importar sesión</label><input type="file" id="sessionImport" accept=".json" class="hidden"><button class="btn small danger" id="wipeBtn">⚠ Borrar todo</button></div>'+
+  '<h2 style="margin-top:14px">Atajos</h2><p style="font-size:12px;color:var(--text-2)"><span class="kbd">Espacio</span> play / marcar línea · <span class="kbd">←/→</span> ±5s · <span class="kbd">↑/↓</span> volumen · <span class="kbd">M</span> mute · <span class="kbd">L</span> marcar · <span class="kbd">1–5</span> vistas</p>';
+}
+/* ---------- LOOP rAF + VISUALIZADOR ---------- */
+function loop(){
+  requestAnimationFrame(loop);
+  const pos=Deck.position();
+  Deck.checkLoop();
+  $('timeCur').textContent=fmtTime(pos);
+  if(!UI.dragging){ const d=Deck.duration(); $('seekRange').value=d?Math.round(pos/d*1000):0; }
+  lrcSync(pos);
+  drawViz();
+  const w=Deck.waveform();
+  if(w){ let peak=0; for(let i=0;i<w.length;i+=8) peak=Math.max(peak,Math.abs(w[i]-128)); $('clipLed').classList.toggle('hot',peak>122); }
+}
+function drawViz(){
+  const cv=$('vizCanvas'); if(!cv) return;
+  const dpr=Math.min(2,window.devicePixelRatio||1);
+  const w=cv.clientWidth, h=cv.clientHeight;
+  if(cv.width!==w*dpr||cv.height!==h*dpr){ cv.width=w*dpr; cv.height=h*dpr; }
+  const ctx=cv.getContext('2d'); ctx.setTransform(dpr,0,0,dpr,0,0);
+  ctx.clearRect(0,0,w,h);
+  const data=Deck.levels(); if(!data) return;
+  const accent=getComputedStyle(document.documentElement).getPropertyValue('--accent').trim()||'#00ff00';
+  const n=UI.viz.bars, glow=UI.viz.glow;
+  ctx.shadowBlur=glow; ctx.shadowColor=accent; ctx.fillStyle=accent; ctx.strokeStyle=accent;
+  if(UI.viz.mode==='wave'){
+    const td=Deck.waveform(); if(!td) return;
+    const g=ctx.createLinearGradient(0,0,w,0); g.addColorStop(0,accent); g.addColorStop(.5,'#00e5ff'); g.addColorStop(1,'#ff2ea6');
+    ctx.strokeStyle=g; ctx.lineWidth=2; ctx.beginPath();
+    for(let i=0;i<td.length;i++){ const x=i/(td.length-1)*w, y=h/2+(td[i]-128)/128*h*.44; i?ctx.lineTo(x,y):ctx.moveTo(x,y); }
+    ctx.stroke();
+  } else if(UI.viz.mode==='mirror'){
+    const bw=w/n;
+    for(let i=0;i<n;i++){ const v=data[Math.floor(i/n*data.length*.72)]/255; const bh=v*h*.45; ctx.fillRect(i*bw+1,h/2-bh,bw-2,bh*2); }
+  } else if(UI.viz.mode==='echo'){
+    let sum=0; for(let i=0;i<data.length;i++) sum+=data[i];
+    const rms=sum/data.length/255, cx=w/2, cy=h/2;
+    for(let i=0;i<3;i++){ ctx.beginPath(); ctx.strokeStyle=hexA(accent,.8-i*.25); ctx.lineWidth=2; ctx.arc(cx,cy,14+i*18+rms*30,0,Math.PI*2); ctx.stroke(); }
+    const nb=28, rot=performance.now()*.0004;
+    for(let i=0;i<nb;i++){
+      const v=data[Math.floor(i/nb*data.length*.7)]/255, a=rot+i/nb*Math.PI*2, r0=56, r1=r0+5+v*36;
+      ctx.strokeStyle=i%3===0?'#00e5ff':i%3===1?accent:'#ff2ea6'; ctx.lineWidth=3; ctx.beginPath();
+      ctx.moveTo(cx+Math.cos(a)*r0,cy+Math.sin(a)*r0); ctx.lineTo(cx+Math.cos(a)*r1,cy+Math.sin(a)*r1); ctx.stroke();
+    }
+    ctx.fillStyle=accent; ctx.beginPath(); ctx.arc(cx,cy,3+rms*6,0,Math.PI*2); ctx.fill();
+  } else {
+    const g=ctx.createLinearGradient(0,h,0,0); g.addColorStop(0,accent); g.addColorStop(.6,'#00e5ff'); g.addColorStop(1,'#ff2ea6');
+    ctx.fillStyle=g; const bw=w/n;
+    for(let i=0;i<n;i++){ const v=data[Math.floor(i/n*data.length*.72)]/255; const bh=Math.max(2,v*h*.92); ctx.fillRect(i*bw+1,h-bh,bw-2,bh); }
+  }
+  ctx.shadowBlur=0;
+}
+/* ---------- DESBLOQUEO AUDIO (sin autoplay forzado) ---------- */
+function unlockAudio(){
+  const un=()=>{ Deck.init(); window.removeEventListener('pointerdown',un); window.removeEventListener('keydown',un); };
+  window.addEventListener('pointerdown',un); window.addEventListener('keydown',un);
+}
