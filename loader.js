@@ -1,9 +1,9 @@
 'use strict';
 /* ---------- CONFIG ---------- */
-const VER = 'v1.2';
+const VER = 'v1.3';
 window.APP_VER = VER;
 const CSS = ['css/base.css', 'css/components.css'];
-const JS = ['js/config.js','js/utils.js','js/core.js','js/lrc-editor.js','js/search.js','js/catalogs.js','js/ui.js','js/features.js'];
+const JS = ['js/config.js','js/utils.js','js/core.js','js/lrc-editor.js','js/search.js','js/catalogs.js','js/remaster.js','js/m3u.js','js/ui.js','js/features.js'];
 
 /* ---------- LOADER ---------- */
 const base = ((document.currentScript && document.currentScript.src) || '').replace(/[^/]*$/, '');
