@@ -1,4 +1,3 @@
-
 'use strict';
 /* ---------- ESTADO UI ---------- */
 const UI={ view:'player', viz:{mode:'bars',bars:32,glow:14}, dragging:false };
@@ -18,7 +17,7 @@ UI.boot=function(){
   app.innerHTML=
   '<header class="hd"><img src="icon.svg" alt=""><div><h1>ECHODECK</h1><div class="sub">Audio Remastering Studio</div></div>'+
   '<div class="sp"></div><button id="muteBtn" class="btn small">SONIDO: ON</button></header>'+
-  '<nav class="nav">'+['player','eq','lyrics','library','catalogs','settings'].map(v=>'<button data-view="'+v+'">'+({player:'▶ Player',eq:'🎛 EQ',lyrics:'📝 Letra',library:'📚 Biblioteca',catalogs:'🌐 Catálogos',settings:'⚙ Ajustes'}[v])+'</button>').join('')+'</nav>'+
+  '<nav class="nav">'+['player','eq','lyrics','library','catalogs','remaster','settings'].map(v=>'<button data-view="'+v+'">'+({player:'▶ Player',eq:'🎛 EQ',lyrics:'📝 Letra',library:'📚 Biblioteca',catalogs:'🌐 Catálogos',remaster:'🎚 Remaster',settings:'⚙ Ajustes'}[v])+'</button>').join('')+'</nav>'+
   '<section class="deckbar">'+
     cell('Volumen','<input type="range" id="volRange" min="0" max="100" value="80"><span class="val" id="volVal">80%</span>')+
     cell('BPM / Speed','<input type="range" id="speedRange" min="50" max="200" value="100"><span class="val" id="speedVal">1.00x</span>')+
@@ -27,23 +26,24 @@ UI.boot=function(){
     cell('Glow','<input type="range" id="glowRange" min="0" max="30" value="14"><span class="val" id="glowVal">14</span>')+
     cell('Acento','<div class="row"><input type="color" id="accentPick" value="#00ff00"><button class="btn small ghost" id="randBtn">🎲</button></div>')+
     cell('Loop A-B','<div class="row"><input type="checkbox" id="loopToggle"><span class="val" id="loopVal">off</span></div>')+
-    cell('Acciones','<div class="row"><button class="btn small ghost" id="resetBtn">Reset</button><button class="btn small" id="exportBtn">Export</button></div>')+
+    cell('Acciones','<div class="row"><button class="btn small ghost" id="resetBtn">Reset</button><button class="btn small" id="remasterBtn">🎚</button><button class="btn small ghost" id="exportBtn">Sesión</button></div>')+
   '</section>'+
   '<section id="view-player" class="view"></section>'+
   '<section id="view-eq" class="view hidden"></section>'+
   '<section id="view-lyrics" class="view hidden"></section>'+
   '<section id="view-library" class="view hidden"></section>'+
   '<section id="view-catalogs" class="view hidden"></section>'+
+  '<section id="view-remaster" class="view hidden"></section>'+
   '<section id="view-settings" class="view hidden"></section>'+
   '<footer class="ft">EchoDeck · <span id="verLabel"></span> · local-first, sin cuentas · <a href="https://creatorsus-d-g.github.io" target="_blank" rel="noopener">Creatorsus Labs</a><a href="https://github.com/leonelb2840-design" target="_blank" rel="noopener">GitHub</a></footer>';
   function cell(label,inner){ return '<div class="cell"><label>'+label+'</label>'+inner+'</div>'; }
   $('verLabel').textContent=window.APP_VER||'dev';
-  renderPlayer(); renderEqView(); renderLyricsView(); renderLibraryView(); renderCatalogsView(); renderSettingsView();
+  renderPlayer(); renderEqView(); renderLyricsView(); renderLibraryView(); renderCatalogsView(); renderRemasterView(); renderSettingsView();
   wireDeck(); wireNav(); wirePlayer();
   Deck.onChange=refreshTransport;
   Deck.onEnded=()=>Features.next();
   Deck.onError=m=>UI.toast(m,'err');
-  Features.init(); lrcInit(); searchInit(); catInit();
+  Features.init(); lrcInit(); searchInit(); catInit(); Remaster.init(); M3U.init();
   loadDemoDefault();
   requestAnimationFrame(loop);
   unlockAudio();
@@ -63,8 +63,9 @@ function wireNav(){
 UI.tab=function(v){
   UI.view=v;
   document.querySelectorAll('.nav button').forEach(x=>x.classList.toggle('on',x.dataset.view===v));
-  ['player','eq','lyrics','library','catalogs','settings'].forEach(k=>$('view-'+k).classList.toggle('hidden',k!==v));
+  ['player','eq','lyrics','library','catalogs','remaster','settings'].forEach(k=>$('view-'+k).classList.toggle('hidden',k!==v));
   if(v==='catalogs'&&!Cat.results.length&&!Cat.loading) catSearch();
+  if(v==='remaster') Remaster.push();
 };
 /* ---------- DECK BAR ---------- */
 function wireDeck(){
@@ -96,6 +97,7 @@ function wireDeck(){
     UI.toast('EQ + acento aleatorios','ok');
   };
   $('exportBtn').onclick=()=>Features.exportSession();
+  $('remasterBtn').onclick=()=>{ UI.tab('remaster'); Remaster.push(); };
   $('muteBtn').onclick=()=>{ Deck.setMuted(!Deck.muted); refreshMute(); };
 }
 function persistViz(){ saveState({viz:UI.viz}); }
@@ -163,6 +165,7 @@ function refreshTransport(){
   else if(Deck.streamMode){ note.classList.remove('hidden'); note.textContent='Stream remoto con análisis activo · EQ y visualizador en vivo.'; }
   else note.classList.add('hidden');
   refreshMute(); refreshLoopUI(); Features.renderQueue();
+  if(window.Remaster&&$('rmSrc')) Remaster.push();
 }
 /* ---------- VIEWS ---------- */
 function renderEqView(){
@@ -181,7 +184,9 @@ function renderLibraryView(){
   '<div class="lrc-actions"><label class="btn small" for="libAdd">📂 Añadir audio</label><input type="file" id="libAdd" accept="audio/*" multiple class="hidden"><label class="btn small ghost" for="libImport">⬆ JSON (YT Resolver)</label><input type="file" id="libImport" accept=".json" class="hidden"><button class="btn small ghost" id="libExport">⬇ JSON</button><button class="btn small danger" id="libClear">Vaciar</button></div>'+
   '<div class="lib-bulk hidden" id="libBulk"><label class="chk" style="display:inline-flex;gap:5px;align-items:center;margin:0"><input type="checkbox" id="selAll"> Todos</label><span id="selCount">0 sel.</span><button class="btn small danger" id="bulkDel">🗑 Eliminar sel.</button></div>'+
   '<div id="libList"></div><h2 style="margin-top:14px">Playlists</h2><div class="grid2"><div><label>Nueva / nombre</label><input id="plName" placeholder="Mi playlist…"></div><div><label>Existente</label><select id="plSelect"></select></div></div>'+
-  '<div class="pl-actions"><button class="btn small" id="plCreate">＋ Crear</button><button class="btn small" id="plLoad">▶ Cargar</button><button class="btn small ghost" id="plAddCur">＋ Track actual</button><button class="btn small ghost" id="plSave">Guardar cola</button><button class="btn small ghost" id="plExport">⬇</button><label class="btn small ghost" for="plImport">⬆</label><input type="file" id="plImport" accept=".json" class="hidden"><button class="btn small danger" id="plDelete">✕</button></div>';
+  '<div class="pl-actions"><button class="btn small" id="plCreate">＋ Crear</button><button class="btn small" id="plLoad">▶ Cargar</button><button class="btn small ghost" id="plAddCur">＋ Track actual</button><button class="btn small ghost" id="plSave">Guardar cola</button><button class="btn small ghost" id="plExport">⬇ JSON</button><label class="btn small ghost" for="plImport">⬆ JSON</label><input type="file" id="plImport" accept=".json" class="hidden"><button class="btn small danger" id="plDelete">✕</button></div>'+
+  '<div class="pl-actions"><button class="btn small ghost" id="m3uExport">⬇ .m3u</button><button class="btn small ghost" id="m3u8Export">⬇ .m3u8</button><button class="btn small ghost" id="m3uQueue">⬇ Cola .m3u8</button><label class="btn small ghost" for="m3uImport">⬆ Importar M3U</label><input type="file" id="m3uImport" accept=".m3u,.m3u8,.txt" class="hidden"></div>'+
+  '<div class="note">M3U/M3U8 son listas estándar: las pistas locales se escriben con su nombre de archivo y las de catálogo con su URL. Al importar, lo que no esté en tu biblioteca queda como referencia.</div>';
 }
 function renderCatalogsView(){
   $('view-catalogs').innerHTML='<h2>Catálogos legales · audio libre</h2>'+
@@ -202,6 +207,29 @@ function renderCatalogsView(){
   '<div class="cat-count" id="catCount">0 resultados</div>'+
   '<div class="cat-results" id="catResults"></div>';
 }
+function renderRemasterView(){
+  $('view-remaster').innerHTML='<h2>Remaster · exportar con procesado</h2>'+
+  '<div class="rm-src"><span>Pista actual</span><b id="rmSrc">—</b><i id="rmDur">—</i></div>'+
+  '<div class="rm-grid">'+
+    '<div class="cell"><label>Profundidad</label><select id="rmDepth"><option value="16">16-bit PCM</option><option value="24">24-bit PCM</option></select></div>'+
+    '<div class="cell"><label>Sample rate</label><select id="rmSr"><option value="source">Original</option><option value="44100">44 100 Hz</option><option value="48000">48 000 Hz</option><option value="96000">96 000 Hz</option></select></div>'+
+    '<div class="cell"><label>Velocidad <output id="rmRateVal">1.00×</output></label><input type="range" id="rmRate" min="0.5" max="2" step="0.01" value="1"></div>'+
+    '<div class="cell"><label>Preamp <output id="rmPreVal">0.0 dB</output></label><input type="range" id="rmPre" min="-12" max="12" step="0.5" value="0"></div>'+
+    '<div class="cell"><label>Umbral comp <output id="rmThreshVal">-6 dB</output></label><input type="range" id="rmThresh" min="-40" max="0" step="1" value="-6"></div>'+
+    '<div class="cell"><label>Ratio comp <output id="rmRatioVal">8:1</output></label><input type="range" id="rmRatio" min="1" max="20" step="1" value="8"></div>'+
+    '<div class="cell"><label>Fade in <output id="rmFadeInVal">0.0 s</output></label><input type="range" id="rmFadeIn" min="0" max="10" step="0.1" value="0"></div>'+
+    '<div class="cell"><label>Fade out <output id="rmFadeOutVal">0.0 s</output></label><input type="range" id="rmFadeOut" min="0" max="10" step="0.1" value="0"></div>'+
+    '<div class="cell"><label>Normalizar</label><select id="rmNorm"><option value="none">Sin normalizar</option><option value="peak">Pico a −1 dBFS</option><option value="loud">Loudness aprox.</option></select></div>'+
+    '<div class="cell hidden" id="rmTargetWrap"><label>Objetivo <output id="rmTargetVal">-14 LUFS</output></label><input type="range" id="rmTarget" min="-24" max="-6" step="0.5" value="-14"></div>'+
+    '<div class="cell"><label>Cadena</label><div class="rm-toggles"><label class="chk"><input type="checkbox" id="rmEq" checked> EQ actual</label><label class="chk"><input type="checkbox" id="rmComp" checked> Compresor</label></div></div>'+
+    '<div class="cell"><label>Extras</label><div class="rm-toggles"><label class="chk"><input type="checkbox" id="rmMeta" checked> Etiquetas INFO</label><label class="chk"><input type="checkbox" id="rmLrc"> Exportar .lrc</label></div></div>'+
+  '</div>'+
+  '<div class="lrc-actions"><button class="btn small" id="rmRender">🎚 Renderizar y exportar</button><button class="btn small ghost" id="rmLive">⤵ Traer del deck</button><button class="btn small ghost" id="rmReset">↺ Reset</button><button class="btn small ghost" id="rmPrev">▶ Preescuchar</button><button class="btn small ghost" id="rmDown">⬇ Re-descargar</button></div>'+
+  '<div class="rm-bar hidden" id="rmBar"><i></i></div>'+
+  '<div class="rm-log" id="rmLog"></div>'+
+  '<div class="rm-result hidden" id="rmResult"><div class="rm-stats" id="rmStats"></div>'+
+  '<div class="note">WAV sale sin pérdida con el procesado ya impreso. MP3/AAC necesitan un encoder externo: convertí el WAV con tu herramienta local.</div></div>';
+}
 function renderSettingsView(){
   $('view-settings').innerHTML='<h2>Ajustes</h2><div class="grid2"><div><label>Tema</label><select id="themePresets">'+CFG.PALETTE.map((c,i)=>'<option value="'+c+'">'+['Verde neón','Cian','Magenta','Ámbar','Violeta','Lima'][i]+'</option>').join('')+'</select></div>'+
   '<div><label>Fondo</label><div class="row"><label class="btn small ghost" for="bgFile">🖼 Imagen</label><input type="file" id="bgFile" accept="image/*" class="hidden"><button class="btn small ghost" id="bgClear">✕</button></div></div></div>'+
@@ -209,7 +237,7 @@ function renderSettingsView(){
   '<div><label>Calidad FFT</label><select id="fftSelect"><option>256</option><option selected>512</option><option>1024</option></select></div></div>'+
   '<div class="grid2" style="margin-top:10px"><div><label>Sleep timer (min)</label><input type="number" id="sleepMin" min="1" max="180" value="30"></div><div><label>&nbsp;</label><div class="row"><button class="btn small" id="sleepBtn">Iniciar</button><span class="val" id="sleepState">off</span></div></div></div>'+
   '<h2 style="margin-top:14px">Sesión</h2><div class="lrc-actions"><button class="btn small" id="sessionExport">⬇ Exportar sesión</button><label class="btn small ghost" for="sessionImport">⬆ Importar sesión</label><input type="file" id="sessionImport" accept=".json" class="hidden"><button class="btn small danger" id="wipeBtn">⚠ Borrar todo</button></div>'+
-  '<h2 style="margin-top:14px">Atajos</h2><p style="font-size:12px;color:var(--text-2)"><span class="kbd">Espacio</span> play / marcar línea · <span class="kbd">←/→</span> ±5s · <span class="kbd">↑/↓</span> volumen · <span class="kbd">M</span> mute · <span class="kbd">L</span> marcar · <span class="kbd">1–6</span> vistas</p>';
+  '<h2 style="margin-top:14px">Atajos</h2><p style="font-size:12px;color:var(--text-2)"><span class="kbd">Espacio</span> play / marcar línea · <span class="kbd">←/→</span> ±5s · <span class="kbd">↑/↓</span> volumen · <span class="kbd">M</span> mute · <span class="kbd">L</span> marcar · <span class="kbd">1–7</span> vistas</p>';
 }
 /* ---------- LOOP + VISUALIZADOR ---------- */
 function loop(){
