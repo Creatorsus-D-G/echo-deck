@@ -1,9 +1,10 @@
 'use strict';
 /* ---------- CACHE ---------- */
-const CACHE_NAME = 'echodeck-v1.2';
+const CACHE_NAME = 'echodeck-v1.3';
+
 const ASSETS = ['./','./index.html','./loader.js','./icon.svg','./manifest.json',
   './css/base.css','./css/components.css',
-  './js/config.js','./js/utils.js','./js/core.js','./js/lrc-editor.js','./js/search.js','./js/catalogs.js','./js/ui.js','./js/features.js'];
+  './js/config.js','./js/utils.js','./js/core.js','./js/lrc-editor.js','./js/search.js','./js/catalogs.js','./js/remaster.js','./js/m3u.js','./js/ui.js','./js/features.js'];
 /* ---------- INSTALL ---------- */
 self.addEventListener('install', e => {
   e.waitUntil(caches.open(CACHE_NAME).then(c => c.addAll(ASSETS)).then(() => self.skipWaiting()));
