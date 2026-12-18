@@ -1,6 +1,6 @@
 'use strict';
 /* ---------- CONFIG ---------- */
-const VER='v1.5';
+const VER='mega-fix';
 window.APP_VER=VER;
 const CSS=['css/base.css','css/components.css'];
 const JS=['js/config.js','js/utils.js','js/core.js','js/denoise.js','js/lrc-editor.js','js/search.js','js/catalogs.js','js/remaster.js','js/m3u.js','js/ui.js','js/features.js'];
