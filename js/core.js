@@ -2,7 +2,7 @@
 /* ---------- MOTOR WEB AUDIO ---------- */
 window.Deck=(function(){
   let ctx=null,master=null,eqIn=null,filters=[],comp=null,analyser=null;
-  let hp=null,lp=null,notch=null,gate=null,envAna=null,envBuf=null;
+  let hp=null,lp=null,notch=null,gate=null,envAna=null,envBuf=null,testBuf=null;
   let src=null,buffer=null,playing=false,offset=0,startedAt=0,wallStart=0;
   let rate=1,volume=.8,muted=false,loopAB=null,track=null,levels=null,wave=null;
   let onChange=null,onEnded=null,onError=null;
@@ -15,7 +15,7 @@ window.Deck=(function(){
     eqIn=ctx.createGain();
     hp=ctx.createBiquadFilter(); hp.type='highpass'; hp.frequency.value=10; hp.Q.value=.7;
     lp=ctx.createBiquadFilter(); lp.type='lowpass'; lp.frequency.value=Math.min(20000,ctx.sampleRate/2); lp.Q.value=.7;
-    notch=ctx.createBiquadFilter(); notch.type='notch'; notch.frequency.value=50; notch.Q.value=.0001;
+    notch=ctx.createBiquadFilter(); notch.type='peaking'; notch.frequency.value=1000; notch.Q.value=1; notch.gain.value=0;
     gate=ctx.createGain(); gate.gain.value=1;
     envAna=ctx.createAnalyser(); envAna.fftSize=1024; envAna.smoothingTimeConstant=0;
     envBuf=new Float32Array(envAna.fftSize);
@@ -28,6 +28,7 @@ window.Deck=(function(){
     comp.threshold.value=-6; comp.ratio.value=8; comp.attack.value=.003; comp.release.value=.2;
     analyser=ctx.createAnalyser(); analyser.fftSize=512; analyser.smoothingTimeConstant=.8;
     master=ctx.createGain(); master.gain.value=muted?0:volume;
+    testBuf=new Float32Array(analyser.fftSize);
     eqIn.connect(hp); hp.connect(lp); lp.connect(notch);
     notch.connect(envAna); notch.connect(gate);
     let n=gate;
@@ -84,6 +85,12 @@ window.Deck=(function(){
     return buffer?buffer.duration:0;
   }
   function isLive(){ return streamMode&&(!activeEl||!isFinite(activeEl.duration)||activeEl.duration===0); }
+  function rmsOf(ana,arr){
+    ana.getFloatTimeDomainData(arr);
+    let s=0; for(let i=0;i<arr.length;i++) s+=arr[i]*arr[i];
+    return Math.sqrt(s/arr.length);
+  }
+  function dbOf(v){ return v>1e-7?20*Math.log10(v):-120; }
   function makeDemo(variant){
     const sr=ctx.sampleRate,dur=12,n=sr*dur,buf=ctx.createBuffer(1,n,sr),d=buf.getChannelData(0);
     const chords=[[220,277.18,329.63],[196,246.94,293.66],[110,164.81,220]][variant]||[220,277.18,329.63];
@@ -113,15 +120,21 @@ window.Deck=(function(){
     getBuffer(){ return buffer; },
     context(){ init(); return ctx; },
     newBuffer(ch,len,sr){ init(); return ctx.createBuffer(ch,Math.max(1,len),sr); },
-    setCleanup(hz,lz,hum){
-      init(); const t=ctx.currentTime, nyq=Math.min(20000,ctx.sampleRate/2);
+    setCleanup(hz,lz,hum,q){
+      init();
+      const t=ctx.currentTime, nyq=Math.min(20000,ctx.sampleRate/2);
       hp.frequency.setTargetAtTime(clamp(hz||10,10,2000),t,.05);
       lp.frequency.setTargetAtTime(clamp(lz||nyq,2000,nyq),t,.05);
-      if(hum){ notch.frequency.setTargetAtTime(hum,t,.05); notch.Q.setTargetAtTime(12,t,.05); }
-      else notch.Q.setTargetAtTime(.0001,t,.05);
+      if(hum>0){
+        if(notch.type!=='notch'){ notch.type='notch'; notch.gain.value=0; }
+        notch.frequency.setTargetAtTime(clamp(hum,20,200),t,.03);
+        notch.Q.setTargetAtTime(clamp(q||12,1,30),t,.03);
+      }else if(notch.type!=='peaking'){
+        notch.type='peaking'; notch.frequency.value=1000; notch.Q.value=1; notch.gain.value=0;
+      }
     },
     setGate(g){ init(); gate.gain.setTargetAtTime(clamp(g,0,1),ctx.currentTime,.012); },
-    envelope(){ init(); envAna.getFloatTimeDomainData(envBuf); let s=0; for(let i=0;i<envBuf.length;i++) s+=envBuf[i]*envBuf[i]; return Math.sqrt(s/envBuf.length); },
+    envelope(){ init(); return rmsOf(envAna,envBuf); },
     async decodeBlob(blob){ init(); return await ctx.decodeAudioData(await blob.arrayBuffer()); },
     loadDemo(t){ init(); stopSrc(); haltStreams(); streamMode=false; activeEl=null; playing=false; track=t; buffer=makeDemo(t.variant||0); offset=0; emit(); },
     async loadBlob(blob,t){
@@ -166,9 +179,40 @@ window.Deck=(function(){
     setEQ(gains){ init(); gains.forEach((g,i)=>{ if(filters[i]) filters[i].gain.setTargetAtTime(clamp(g,CFG.EQ_MIN,CFG.EQ_MAX),ctx.currentTime,.05); }); },
     setLoop(a,b){ loopAB=(a==null||b==null||b<=a)?null:{a,b}; emit(); },
     checkLoop(){ if(loopAB&&playing&&!isLive()&&position()>=loopAB.b) this.seek(loopAB.a); },
-    setFFT(size){ init(); analyser.fftSize=size; levels=new Uint8Array(analyser.frequencyBinCount); wave=new Uint8Array(analyser.fftSize); },
+    setFFT(size){ init(); analyser.fftSize=size; levels=new Uint8Array(analyser.frequencyBinCount); wave=new Uint8Array(analyser.fftSize); testBuf=new Float32Array(analyser.fftSize); },
     setSmooth(v){ init(); analyser.smoothingTimeConstant=v; },
     levels(){ if(!analyser||!this.analyzable) return null; analyser.getByteFrequencyData(levels); return levels; },
-    waveform(){ if(!analyser||!this.analyzable) return null; analyser.getByteTimeDomainData(wave); return wave; }
+    waveform(){ if(!analyser||!this.analyzable) return null; analyser.getByteTimeDomainData(wave); return wave; },
+    /* ---------- TEST DE SEÑAL ---------- */
+    async selfTest(){
+      init();
+      try{ if(ctx.state!=='running') await ctx.resume(); }catch(e){}
+      if(!testBuf||testBuf.length!==analyser.fftSize) testBuf=new Float32Array(analyser.fftSize);
+      const osc=ctx.createOscillator(),g=ctx.createGain();
+      osc.type='sine'; osc.frequency.value=440;
+      osc.connect(g); g.connect(eqIn);
+      const t=ctx.currentTime+.03;
+      g.gain.setValueAtTime(0,t);
+      g.gain.linearRampToValueAtTime(.25,t+.03);
+      g.gain.setValueAtTime(.25,t+1.05);
+      g.gain.linearRampToValueAtTime(0,t+1.15);
+      osc.start(t); osc.stop(t+1.2);
+      let pre=-120,post=-120;
+      const waits=[200,150,150,150];
+      for(const ms of waits){
+        await new Promise(r=>setTimeout(r,ms));
+        pre=Math.max(pre,dbOf(rmsOf(envAna,envBuf)));
+        post=Math.max(post,dbOf(rmsOf(analyser,testBuf)));
+      }
+      await new Promise(r=>setTimeout(r,620));
+      try{ osc.disconnect(); g.disconnect(); }catch(e){}
+      return {
+        state:ctx.state, pre, post,
+        hp:Math.round(hp.frequency.value), lp:Math.round(lp.frequency.value),
+        notchType:notch.type, notchHz:Math.round(notch.frequency.value), notchQ:+notch.Q.value.toFixed(2),
+        gate:+gate.gain.value.toFixed(3), master:+master.gain.value.toFixed(3), muted,
+        sr:ctx.sampleRate
+      };
+    }
   };
 })();
