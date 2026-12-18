@@ -1,6 +1,6 @@
 'use strict';
 /* ---------- CACHE ---------- */
-const CACHE_NAME='echodeck-v1.5';
+const CACHE_NAME='echodeck-v1.7';
 const ASSETS=['./','./index.html','./loader.js','./icon.svg','./manifest.json',
   './css/base.css','./css/components.css',
   './js/config.js','./js/utils.js','./js/core.js','./js/denoise.js','./js/lrc-editor.js','./js/search.js','./js/catalogs.js','./js/remaster.js','./js/m3u.js','./js/ui.js','./js/features.js'];
