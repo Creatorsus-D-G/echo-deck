@@ -2,7 +2,7 @@
 /* ---------- REDUCCIÓN DE RUIDO ---------- */
 const Denoise={
   o:{mode:'off',amount:50,threshold:-52,range:24,hp:90,lp:16000,hum:0,attack:5,release:140,method:'gate',over:2.2,floor:8},
-  gr:0,env:0,on:false,profile:null
+  gr:0,env:0,on:false,profile:null,_g:1,testing:false
 };
 Denoise.PRESETS={
   off:{threshold:-90,range:0,hp:10,lp:20000,hum:0,attack:5,release:140,over:1.2,floor:20},
@@ -30,6 +30,7 @@ Denoise.init=function(){
   $('dnAmountQuick').oninput=e=>{ Denoise.o.amount=+e.target.value; Denoise.preset('manual',true); };
   $('dnReset').onclick=()=>Denoise.preset('off');
   $('dnBypass').onclick=()=>Denoise.preset(Denoise.o.mode==='off'?'medium':'off');
+  Denoise.testUI();
   Denoise.preset(Denoise.o.mode,true);
 };
 Denoise.persist=function(){ saveState({denoise:Denoise.o}); };
@@ -50,15 +51,19 @@ Denoise.preset=function(mode,silent){
   if(!silent) UI.toast('Ruido: '+({off:'sin reducción (como está)',light:'suave',medium:'medio',strong:'fuerte',manual:'manual '+o.amount+'%'}[mode]||mode),'ok');
 };
 /* ---------- EN VIVO ---------- */
+Denoise.gate=function(g){
+  if(Math.abs(g-Denoise._g)<0.002) return;
+  Denoise._g=g; Deck.setGate(g);
+};
 Denoise.apply=function(){
   const o=Denoise.o;
   Denoise.on=o.mode!=='off';
   Deck.setCleanup(Denoise.on?o.hp:10,Denoise.on?o.lp:20000,Denoise.on?o.hum:0);
-  if(!Denoise.on){ Deck.setGate(1); Denoise.gr=0; }
+  if(!Denoise.on){ Denoise.gr=0; Denoise.gate(1); }
 };
 Denoise.tick=function(dt){
   if(!Denoise.on){ Denoise.gr=0; Denoise.env=0; return; }
-  if(!Deck.analyzable){ Denoise.gr=0; Denoise.env=0; return; }
+  if(!Deck.playing||!Deck.analyzable){ Denoise.gr=0; Denoise.env=0; Denoise.gate(1); return; }
   const o=Denoise.o, rms=Deck.envelope();
   Denoise.env=rms;
   const db=rms>1e-7?20*Math.log10(rms):-120;
@@ -66,7 +71,7 @@ Denoise.tick=function(dt){
   const target=below?-o.range:0;
   const k=1-Math.exp(-Math.max(1,dt)/Math.max(1,below?o.release:o.attack));
   Denoise.gr+=(target-Denoise.gr)*k;
-  Deck.setGate(Math.pow(10,Denoise.gr/20));
+  Denoise.gate(Math.pow(10,Denoise.gr/20));
 };
 /* ---------- FILTROS OFFLINE ---------- */
 Denoise.filters=function(ctx,o){
@@ -74,7 +79,7 @@ Denoise.filters=function(ctx,o){
   const hp=ctx.createBiquadFilter(); hp.type='highpass'; hp.frequency.value=clamp(o.hp,10,2000); hp.Q.value=.7;
   const lp=ctx.createBiquadFilter(); lp.type='lowpass'; lp.frequency.value=clamp(o.lp,2000,nyq); lp.Q.value=.7;
   const list=[hp,lp];
-  if(o.hum){ const n=ctx.createBiquadFilter(); n.type='notch'; n.frequency.value=o.hum; n.Q.value=12; list.push(n); }
+  if(o.hum>0){ const n=ctx.createBiquadFilter(); n.type='notch'; n.frequency.value=clamp(o.hum,20,200); n.Q.value=12; list.push(n); }
   return list;
 };
 /* ---------- PUERTA OFFLINE ---------- */
@@ -173,7 +178,7 @@ Denoise.spectral=async function(buf,o,onProgress){
         if(k>0&&k<N-k){ re[N-k]=re[k]; im[N-k]=-im[k]; }
       }
       re[0]=Math.abs(re[0]); im[0]=0;
-      if(N%2===0){ re[HALF-1]=Math.abs(re[HALF-1]); im[HALF-1]=0; }
+      re[HALF-1]=Math.abs(re[HALF-1]); im[HALF-1]=0;
       fft(re,im,true);
       for(let i=0;i<N;i++){ const idx=s+i; if(idx<n) od[idx]+=re[i]*win[i]; }
       if((f&127)===0){ if(onProgress) onProgress((c*starts.length+f)/(ch*starts.length)); await new Promise(r=>setTimeout(r,0)); }
@@ -192,6 +197,49 @@ Denoise.spectral=async function(buf,o,onProgress){
   Denoise.profile={frames:starts.length,quiet:quietCount,over,floor};
   if(onProgress) onProgress(1);
   return out;
+};
+/* ---------- TEST DE SEÑAL ---------- */
+Denoise.testUI=function(){
+  const view=$('view-denoise');
+  if(!view||$('dnTestRow')) return;
+  const row=document.createElement('div');
+  row.id='dnTestRow'; row.className='dn-test';
+  row.innerHTML='<button class="btn small" id="dnTest">🔊 Probar señal</button>'+
+    '<span class="dn-test-out" id="dnTestOut">Manda un tono de 440 Hz por toda la cadena y mide el nivel real antes del EQ y en la salida. Si estás reproduciendo algo, el tono se suma un segundo.</span>';
+  view.appendChild(row);
+  $('dnTest').onclick=Denoise.runTest;
+};
+Denoise.runTest=async function(){
+  if(Denoise.testing) return;
+  Denoise.testing=true;
+  const btn=$('dnTest'),out=$('dnTestOut');
+  btn.disabled=true; btn.textContent='⏳ Midiendo…';
+  out.className='dn-test-out';
+  out.textContent='Reproduciendo tono de prueba…';
+  try{
+    const r=await Deck.selfTest();
+    const fmt=v=>(v<-119?'−∞':v.toFixed(1))+' dBFS';
+    const loss=r.pre-r.post;
+    let ok=true,why='',hint='';
+    if(r.muted){ ok=false; why='MUTE ACTIVO'; hint='Apagá el mute arriba a la derecha.'; }
+    else if(r.master<0.002){ ok=false; why='volumen en 0'; hint='Subí el volumen del deck.'; }
+    else if(r.state!=='running'){ ok=false; why='motor '+r.state; hint='Tocá la pantalla una vez para desbloquear el audio y repetí.'; }
+    else if(r.post<-70){ ok=false; why='no llega señal a la salida'; hint='Revisá notch y puerta; poné el ruido en "Como está" y repetí.'; }
+    else if(loss>30){ ok=false; why='atenuación severa ('+loss.toFixed(0)+' dB)'; hint= r.gate<0.2?'La puerta está cerrada: bajá el umbral o la atenuación.':(r.notchType==='notch'&&r.notchQ<1?'El notch tiene Q demasiado baja y se come la banda.':'Revisá el EQ: alguna banda está recortando de más.'); }
+    out.className='dn-test-out '+(ok?'ok':'err');
+    out.innerHTML=(ok?'✅ Cadena sana':'⛔ '+why)+
+      ' · motor <b>'+r.state+'</b> · antes del EQ <b>'+fmt(r.pre)+'</b> · salida <b>'+fmt(r.post)+'</b> · pérdida <b>'+loss.toFixed(1)+' dB</b>'+
+      '<br>HP '+r.hp+' Hz · LP '+r.lp+' Hz · notch '+r.notchType+' '+r.notchHz+' Hz Q'+r.notchQ+
+      ' · puerta '+r.gate+' · master '+r.master+(r.muted?' · <b>MUTE</b>':'')+' · '+r.sr+' Hz'+
+      (hint?'<br>'+esc(hint):'');
+    UI.toast(ok?'Señal OK: '+fmt(r.post)+' en la salida':'Cadena: '+why,ok?'ok':'err');
+  }catch(e){
+    out.className='dn-test-out err';
+    out.textContent='⛔ No se pudo ejecutar el test: '+e.message;
+    UI.toast('Test de señal: '+e.message,'err');
+  }
+  btn.disabled=false; btn.textContent='🔊 Probar señal';
+  Denoise.testing=false;
 };
 /* ---------- UI ---------- */
 Denoise.push=function(){
